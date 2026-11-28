@@ -15,7 +15,7 @@ function Stat({ label, value }: { label: string; value: string }) {
   return <div><div className="text-xs uppercase tracking-wide text-slate-500">{label}</div><div className="text-lg font-semibold">{value}</div></div>;
 }
 
-export default function Panel({ kind, companyId, row }: { kind: string; companyId: number; row: Row }) {
+export default function Panel({ kind, companyId, row, canAct = true }: { kind: string; companyId: number; row: Row; canAct?: boolean }) {
   if (kind === "fbr") {
     const st = fbrSettings(companyId);
     const accepted = row.fbr_status === "Accepted";
@@ -46,7 +46,8 @@ export default function Panel({ kind, companyId, row }: { kind: string; companyI
             <ul className="list-disc pl-5">{problems.map((p, i) => <li key={i}>{p}</li>)}</ul>
           </div>
         )}
-        {!accepted && (
+        {!accepted && !canAct && <p className="mb-3 text-sm text-slate-500">Only users with full Sales access can send invoices to FBR.</p>}
+        {!accepted && canAct && (
           <div className="mb-4 flex flex-wrap gap-2">
             {send("validate", "Check with FBR", false, !st.hasToken || problems.length > 0)}
             {send("post", st.env === "production" ? "Submit to FBR (production)" : "Submit to FBR (sandbox)", true, !st.hasToken || problems.length > 0)}

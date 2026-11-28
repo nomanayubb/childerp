@@ -26,6 +26,7 @@ export interface Action {
   from?: string[];       // statuses the button is available in
   style?: "primary" | "danger";
   confirm?: string;
+  level?: "edit";                  // default needs "full" access; "edit" = only creates/moves drafts
   hideIf?: string[];               // hide when any of these row fields is set (non-zero)
   onlyIf?: Record<string, string>; // show only when row[field] equals the value
 }
@@ -142,7 +143,7 @@ export const ENTITIES: Entity[] = [
       ta("notes", "Notes"),
     ],
     labelSql: "name", searchFields: ["name", "company", "phone"],
-    actions: [{ key: "convert", label: "Convert to customer", from: ["New", "Contacted", "Qualified"], style: "primary" }],
+    actions: [{ key: "convert", label: "Convert to customer", from: ["New", "Contacted", "Qualified"], style: "primary", level: "edit" }],
   },
   {
     key: "activities", module: "crm", label: "Sales activity", plural: "Sales Activities",
@@ -250,8 +251,8 @@ export const ENTITIES: Entity[] = [
     ],
     lines: tradeLines(),
     actions: [
-      { key: "send", label: "Mark as sent", from: ["Draft"] },
-      { key: "convert", label: "Convert to sales order", from: ["Draft", "Sent", "Accepted"], style: "primary" },
+      { key: "send", label: "Mark as sent", from: ["Draft"], level: "edit" },
+      { key: "convert", label: "Convert to sales order", from: ["Draft", "Sent", "Accepted"], style: "primary", level: "edit" },
       { key: "reject", label: "Reject", from: ["Draft", "Sent"], style: "danger" },
     ],
     labelSql: "number", sort: "id DESC",
@@ -271,8 +272,8 @@ export const ENTITIES: Entity[] = [
     ],
     lines: tradeLines(),
     actions: [
-      { key: "confirm", label: "Confirm order", from: ["Draft"] },
-      { key: "convert", label: "Create invoice", from: ["Draft", "Confirmed"], style: "primary" },
+      { key: "confirm", label: "Confirm order", from: ["Draft"], level: "edit" },
+      { key: "convert", label: "Create invoice", from: ["Draft", "Confirmed"], style: "primary", level: "edit" },
       { key: "cancel", label: "Cancel", from: ["Draft", "Confirmed"], style: "danger" },
     ],
     labelSql: "number", sort: "id DESC",
@@ -301,7 +302,7 @@ export const ENTITIES: Entity[] = [
     panel: "fbr",
     actions: [
       { key: "post", label: "Post invoice", from: ["Draft"], style: "primary", confirm: "Post this invoice? Stock and ledger entries will be created." },
-      { key: "credit", label: "Create credit note", from: ["Posted", "Partially Paid", "Paid"] },
+      { key: "credit", label: "Create credit note", from: ["Posted", "Partially Paid", "Paid"], level: "edit" },
       { key: "cancel", label: "Cancel invoice", from: ["Posted"], style: "danger", hideIf: ["paid", "credited", "fbr_invoice_no"], confirm: "Cancel this invoice? Its stock and ledger entries will be reversed. This cannot be undone." },
     ],
     labelSql: "number", sort: "id DESC",
@@ -378,10 +379,10 @@ export const ENTITIES: Entity[] = [
     ],
     lines: tradeLines(),
     actions: [
-      { key: "submit", label: "Submit for approval", from: ["Draft"], style: "primary" },
+      { key: "submit", label: "Submit for approval", from: ["Draft"], style: "primary", level: "edit" },
       { key: "approve", label: "Approve", from: ["Pending Approval"], style: "primary" },
       { key: "reject", label: "Reject", from: ["Pending Approval"], style: "danger" },
-      { key: "convert", label: "Create purchase bill", from: ["Approved"], style: "primary" },
+      { key: "convert", label: "Create purchase bill", from: ["Approved"], style: "primary", level: "edit" },
     ],
     labelSql: "number", sort: "id DESC",
   },
@@ -404,7 +405,7 @@ export const ENTITIES: Entity[] = [
     lines: tradeLines(),
     actions: [
       { key: "post", label: "Post bill", from: ["Draft"], style: "primary", confirm: "Post this bill? Stock (cost) and ledger entries will be created." },
-      { key: "return", label: "Create purchase return", from: ["Posted", "Partially Paid", "Paid"] },
+      { key: "return", label: "Create purchase return", from: ["Posted", "Partially Paid", "Paid"], level: "edit" },
       { key: "cancel", label: "Cancel bill", from: ["Posted"], style: "danger", hideIf: ["paid", "credited"], confirm: "Cancel this bill? Its stock and ledger entries will be reversed. This cannot be undone." },
     ],
     labelSql: "number", sort: "id DESC",
@@ -481,7 +482,7 @@ export const ENTITIES: Entity[] = [
       status(["Planned", "In Progress", "Completed"]),
     ],
     actions: [
-      { key: "start", label: "Start production", from: ["Planned"] },
+      { key: "start", label: "Start production", from: ["Planned"], level: "edit" },
       { key: "complete", label: "Complete production", from: ["Planned", "In Progress"], style: "primary", confirm: "Complete? Raw materials are consumed and finished goods added to stock." },
     ],
     labelSql: "number", sort: "id DESC", panel: "production",
@@ -604,7 +605,7 @@ export const ENTITIES: Entity[] = [
     ],
     linesLabel: "Payslips", linesReadonly: true,
     actions: [
-      { key: "generate", label: "Generate payslips", from: ["Draft"], style: "primary" },
+      { key: "generate", label: "Generate payslips", from: ["Draft"], style: "primary", level: "edit" },
       { key: "post", label: "Post payroll", from: ["Draft"], confirm: "Post payroll to the ledger?" },
       { key: "pay", label: "Mark as paid", from: ["Posted"], style: "primary" },
     ],

@@ -1,6 +1,6 @@
 import Link from "next/link";
 import { notFound } from "next/navigation";
-import { requireSession } from "@/lib/auth";
+import { requireSession, guardPage, assertReport } from "@/lib/auth";
 import { REPORTS } from "@/lib/nav";
 import { buildReport } from "@/lib/reports";
 import { plain, today } from "@/lib/format";
@@ -16,6 +16,7 @@ export default async function ReportPage({ params, searchParams }: { params: Pro
   const sp = await searchParams;
   const def = REPORTS.find((r) => r.key === report);
   if (!def) notFound();
+  guardPage(() => assertReport(s, report));
 
   const fromQ = first(sp.from);
   const toQ = first(sp.to);

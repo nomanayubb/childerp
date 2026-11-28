@@ -50,6 +50,24 @@ Outlet Comparison) are all computed from posted ledger and stock data.
   can be cancelled. Nothing posted is ever deleted; every correction leaves an opposite entry.
 - An invoice accepted by FBR cannot be cancelled; issue a credit note instead.
 
+## Users and permissions
+
+**Settings → Users and permissions** (administrators only):
+- **Administrator**: everything, including Settings, users and FBR. There must always be at least one.
+- **User**: choose an access level per module:
+  - *No access*: the module is hidden.
+  - *View only*: lists, records, print and that module's reports.
+  - *Create & edit*: also new records and drafts, and steps such as confirming an order or creating a draft invoice.
+    Cannot post, approve, cancel, reverse or delete.
+  - *Full*: also post, approve, cancel, reverse and delete.
+- Quick presets: Salesperson, Cashier (POS), Accountant, Store keeper, HR officer, View everything.
+- Reports follow module access (Financial Management → P&L, Balance Sheet etc.; Sales → Sales report
+  and receivables; Procurement → purchases and payables; Inventory → stock; POS → outlets).
+- Records shared by several modules (e.g. Items under Sales) give at most *Create & edit* through
+  the other module; full control needs access to the owning module.
+- Untick **Can sign in** to disable someone (they are signed out at once). Resetting a password also
+  signs them out. Checks are enforced on the server, not just by hiding buttons.
+
 ## FBR digital invoicing (PRAL)
 
 Implements "Technical Specification for DI API v1.12" (copy in `docs/fbr/`).
@@ -103,5 +121,6 @@ FBR invoice number.
   integer minor units before heavy production use).
 - SQLite (built into Node) is a single-server database. For many concurrent
   customers, move to PostgreSQL; `lib/db.ts` is the only file that touches it.
-- Permissions are two roles (administrator, user); no per-module access control yet.
+- Permissions are per module, not per warehouse/outlet or per record (a cashier can sell from
+  any outlet). There is no audit log of who changed what yet.
 - No automated tests yet; the main flows were checked by hand in the browser.

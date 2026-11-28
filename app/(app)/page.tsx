@@ -2,12 +2,17 @@ import Link from "next/link";
 import { requireSession } from "@/lib/auth";
 import { all, get } from "@/lib/db";
 import { plain } from "@/lib/format";
-import { MODULES } from "@/lib/schema";
+import { MODULES, entityMap } from "@/lib/schema";
+import { canEntity, canModule, canReport } from "@/lib/permissions";
+import { navModules } from "@/lib/nav";
+import Flash, { first } from "@/components/Flash";
 
 const n = (v: unknown) => Number(v ?? 0) || 0;
 
-export default async function Dashboard() {
+export default async function Dashboard({ searchParams }: { searchParams: Promise<Record<string, string | string[] | undefined>> }) {
   const s = await requireSession();
+  const sp = await searchParams;
+  const seeEntity = (key: string) => canEntity(s, entityMap[key], "view");
   const c = s.companyId;
   const month = new Date().toISOString().slice(0, 7);
   const today = new Date().toISOString().slice(0, 10);
@@ -44,18 +49,23 @@ export default async function Dashboard() {
     `SELECT i.id, i.name, i.reorder_level, COALESCE((SELECT SUM(qty) FROM stock_moves m WHERE m.item_id=i.id),0) qty FROM items i WHERE i.company_id=? AND i.type<>'Service' ORDER BY i.name`, c)
     .filter((r) => n(r.qty) <= n(r.reorder_level)).slice(0, 6);
 
-  const cards: { label: string; value: string; href: string; tone?: string }[] = [
-    { label: "Sales this month", value: `${s.currency} ${plain(salesMonth)}`, href: "/reports/sales" },
-    { label: "Receivables", value: `${s.currency} ${plain(receivable)}`, href: "/reports/receivables" },
-    { label: "Overdue", value: `${s.currency} ${plain(overdue)}`, href: "/reports/receivables", tone: overdue > 0 ? "text-red-600" : "" },
-    { label: "Payables", value: `${s.currency} ${plain(payable)}`, href: "/reports/payables" },
-    { label: "Cash & bank", value: `${s.currency} ${plain(cash)}`, href: "/reports/cash-flow" },
-    { label: "Stock value", value: `${s.currency} ${plain(stockValue)}`, href: "/reports/inventory" },
-    { label: "Open leads", value: String(openLeads), href: "/e/leads" },
-    { label: "Active employees", value: String(employees), href: "/e/employees" },
-    { label: "POs awaiting approval", value: String(pendingPO), href: "/e/purchase_orders" },
-    { label: "Active projects", value: String(activeProjects), href: "/e/projects" },
-  ];
+  // Each card is shown only to users who may open the page it links to.
+  const cards: { label: string; value: string; href: string; tone?: string; show: boolean }[] = [
+    { label: "Sales this month", value: `${s.currency} ${plain(salesMonth)}`, href: "/reports/sales", show: canReport(s, "sales") },
+    { label: "Receivables", value: `${s.currency} ${plain(receivable)}`, href: "/reports/receivables", show: canReport(s, "receivables") },
+    { label: "Overdue", value: `${s.currency} ${plain(overdue)}`, href: "/reports/receivables", tone: overdue > 0 ? "text-red-600" : "", show: canReport(s, "receivables") },
+    { label: "Payables", value: `${s.currency} ${plain(payable)}`, href: "/reports/payables", show: canReport(s, "payables") },
+    { label: "Cash & bank", value: `${s.currency} ${plain(cash)}`, href: "/reports/cash-flow", show: canReport(s, "cash-flow") },
+    { label: "Stock value", value: `${s.currency} ${plain(stockValue)}`, href: "/reports/inventory", show: canReport(s, "inventory") },
+    { label: "Open leads", value: String(openLeads), href: "/e/leads", show: seeEntity("leads") },
+    { label: "Active employees", value: String(employees), href: "/e/employees", show: seeEntity("employees") },
+    { label: "POs awaiting approval", value: String(pendingPO), href: "/e/purchase_orders", show: seeEntity("purchase_orders") },
+    { label: "Active projects", value: String(activeProjects), href: "/e/projects", show: seeEntity("projects") },
+  ].filter((k) => k.show);
+  const showSales = canReport(s, "sales");
+  const showStock = canModule(s, "inventory", "view");
+  const showInvoices = seeEntity("sales_invoices");
+  const myModules = new Set(navModules(s).map((m) => m.key));
 
   return (
     <div className="mx-auto max-w-7xl space-y-6">
@@ -63,6 +73,10 @@ export default async function Dashboard() {
         <h1 className="text-2xl font-bold">Welcome, {s.name}</h1>
         <p className="text-slate-500">Live overview of {s.companyName}.</p>
       </div>
+      <Flash msg={first(sp.msg)} error={first(sp.error)} />
+      {!cards.length && !showInvoices && (
+        <p className="rounded-md bg-slate-100 p-3 text-sm text-slate-600">Use the menu to open the parts of the system you have access to.</p>
+      )}
 
       <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
         {cards.map((k) => (
@@ -73,8 +87,8 @@ export default async function Dashboard() {
         ))}
       </div>
 
-      <div className="grid gap-4 lg:grid-cols-3">
-        <section className="card p-5 lg:col-span-2">
+      {(showSales || showStock) && <div className="grid gap-4 lg:grid-cols-3">
+        {showSales && <section className="card p-5 lg:col-span-2">
           <h2 className="mb-4 font-semibold">Sales — last 6 months</h2>
           <div className="flex h-44 items-end gap-3" role="img" aria-label="Sales by month bar chart">
             {months.map((x) => (
@@ -85,9 +99,9 @@ export default async function Dashboard() {
               </div>
             ))}
           </div>
-        </section>
+        </section>}
 
-        <section className="card p-5">
+        {showStock && <section className="card p-5">
           <h2 className="mb-3 font-semibold">Low stock</h2>
           {low.length === 0 ? <p className="text-sm text-slate-500">Nothing at or below reorder level.</p> : (
             <ul className="space-y-2 text-sm">
@@ -96,13 +110,13 @@ export default async function Dashboard() {
               ))}
             </ul>
           )}
-        </section>
-      </div>
+        </section>}
+      </div>}
 
-      <section className="card overflow-x-auto">
+      {showInvoices && <section className="card overflow-x-auto">
         <div className="flex items-center justify-between border-b px-5 py-3">
           <h2 className="font-semibold">Recent invoices</h2>
-          <Link href="/e/sales_invoices/new" className="btn btn-primary">+ New invoice</Link>
+          {canEntity(s, entityMap.sales_invoices, "edit") && <Link href="/e/sales_invoices/new" className="btn btn-primary">+ New invoice</Link>}
         </div>
         <table className="tbl min-w-[500px]">
           <thead><tr><th>Invoice</th><th>Customer</th><th>Date</th><th className="text-right">Total</th><th>Status</th></tr></thead>
@@ -113,12 +127,12 @@ export default async function Dashboard() {
             ))}
           </tbody>
         </table>
-      </section>
+      </section>}
 
       <section>
         <h2 className="mb-3 font-semibold">All modules</h2>
         <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-          {MODULES.map((m) => (
+          {MODULES.filter((m) => myModules.has(m.key)).map((m) => (
             <Link key={m.key} href={`/m/${m.key}`} className="card p-4 transition hover:border-teal-500">
               <div className="text-2xl" aria-hidden>{m.icon}</div>
               <div className="font-semibold">{m.label}</div>

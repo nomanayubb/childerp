@@ -1,6 +1,7 @@
 import Link from "next/link";
 import { notFound } from "next/navigation";
-import { requireSession } from "@/lib/auth";
+import { requireSession, guardPage, assertEntity } from "@/lib/auth";
+import { canEntity, canModule } from "@/lib/permissions";
 import { entityMap } from "@/lib/schema";
 import { listRows } from "@/lib/crud";
 import { doListAction } from "@/lib/actions";
@@ -16,6 +17,9 @@ export default async function EntityList({ params, searchParams }: { params: Pro
   const sp = await searchParams;
   const e = entityMap[entity];
   if (!e) notFound();
+  guardPage(() => assertEntity(s, e, "view"));
+  const canCreate = !e.noCreate && canEntity(s, e, "edit");
+  const canFull = canEntity(s, e, "full");
 
   const q = first(sp.q) ?? "";
   const page = Math.max(1, Number(first(sp.page)) || 1);
@@ -29,15 +33,15 @@ export default async function EntityList({ params, searchParams }: { params: Pro
       <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
         <h1 className="text-2xl font-bold">{e.plural}</h1>
         <div className="flex flex-wrap gap-2">
-          {e.listActions?.map((a) => (
+          {canFull && e.listActions?.map((a) => (
             <form key={a.key} action={doListAction}>
               <input type="hidden" name="__entity" value={e.key} />
               <input type="hidden" name="__action" value={a.key} />
               <ConfirmButton message={a.confirm} className={`btn ${a.style === "primary" ? "btn-primary" : ""}`}>{a.label}</ConfirmButton>
             </form>
           ))}
-          {e.key === "pos_sales" && <Link href="/pos" className="btn btn-primary">Open POS terminal</Link>}
-          {!e.noCreate && <Link href={`/e/${e.key}/new`} className="btn btn-primary">+ New {e.label.toLowerCase()}</Link>}
+          {e.key === "pos_sales" && canModule(s, "pos", "edit") && <Link href="/pos" className="btn btn-primary">Open POS terminal</Link>}
+          {canCreate && <Link href={`/e/${e.key}/new`} className="btn btn-primary">+ New {e.label.toLowerCase()}</Link>}
         </div>
       </div>
 
@@ -55,7 +59,7 @@ export default async function EntityList({ params, searchParams }: { params: Pro
           <tbody>
             {rows.length === 0 && (
               <tr><td colSpan={cols.length} className="py-10 text-center text-slate-500">
-                No {e.plural.toLowerCase()} yet.{!e.noCreate && <> <Link className="text-teal-700 underline" href={`/e/${e.key}/new`}>Create the first one</Link>.</>}
+                No {e.plural.toLowerCase()} yet.{canCreate && <> <Link className="text-teal-700 underline" href={`/e/${e.key}/new`}>Create the first one</Link>.</>}
               </td></tr>
             )}
             {rows.map((r) => (

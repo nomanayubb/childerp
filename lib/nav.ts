@@ -1,4 +1,5 @@
-import { MODULES, entitiesOf } from "./schema";
+import { MODULES, entitiesOf, entityMap } from "./schema";
+import { canEntity, canModule, canReport, type Who } from "./permissions";
 
 export interface ReportDef { key: string; label: string; desc: string; range?: "period" | "asof" | "none" }
 
@@ -27,7 +28,18 @@ const EXTRA: Record<string, { href: string; label: string }[]> = {
   pos: [{ href: "/pos", label: "▶ POS terminal" }, { href: "/reports/outlets", label: "Comparative reports" }],
 };
 
-export function navModules() {
+/** Can this user open the page behind a menu link? */
+function linkAllowed(u: Who, href: string): boolean {
+  if (href === "/pos") return canModule(u, "pos", "edit");
+  const rep = href.match(/^\/reports\/([\w-]+)/);
+  if (rep) return canReport(u, rep[1]);
+  const ent = href.match(/^\/e\/(\w+)/);
+  if (ent) return !!entityMap[ent[1]] && canEntity(u, entityMap[ent[1]], "view");
+  return true;
+}
+
+/** Menu for a user: modules and links they have no access to are left out. */
+export function navModules(u: Who) {
   return MODULES.map((m) => {
     const items =
       m.key === "reports"
@@ -37,6 +49,6 @@ export function navModules() {
             ...entitiesOf(m.key).map((e) => ({ href: `/e/${e.key}`, label: e.plural })),
             ...(EXTRA[m.key] ?? []).filter((x) => m.key !== "pos" || x.href !== "/pos"),
           ];
-    return { key: m.key, label: m.label, icon: m.icon, items };
-  });
+    return { key: m.key, label: m.label, icon: m.icon, items: items.filter((i) => linkAllowed(u, i.href)) };
+  }).filter((m) => m.items.length > 0 && (m.key === "reports" || canModule(u, m.key, "view")));
 }

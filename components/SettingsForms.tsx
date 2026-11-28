@@ -1,8 +1,9 @@
 "use client";
 
-import { useActionState } from "react";
-import { addUser, saveCompany, saveFbr, type FormState } from "@/lib/actions";
+import { useActionState, useState } from "react";
+import { addUser, saveCompany, saveFbr, updateUser, type FormState } from "@/lib/actions";
 import { FBR_PROVINCES, FBR_SCENARIOS } from "@/lib/schema";
+import { LEVELS, LEVEL_LABELS, PERM_MODULES, type Level, type Perms } from "@/lib/permissions";
 
 const init: FormState = {};
 
@@ -22,17 +23,99 @@ export function CompanyForm({ company, canEdit }: { company: { name: string; ntn
   );
 }
 
+// Ready-made access sets for common jobs. Modules not listed get "No access".
+const PRESETS: { label: string; perms: Perms }[] = [
+  { label: "Salesperson", perms: { crm: "edit", sales: "edit", inventory: "view" } },
+  { label: "Cashier (POS)", perms: { pos: "edit", inventory: "view" } },
+  { label: "Accountant", perms: { accounting: "full", sales: "full", procurement: "full", assets: "full", inventory: "view", hr: "view", pos: "view" } },
+  { label: "Store keeper", perms: { inventory: "full", procurement: "view", manufacturing: "edit" } },
+  { label: "HR officer", perms: { hr: "full" } },
+  { label: "View everything", perms: Object.fromEntries(PERM_MODULES.map((m) => [m.key, "view"])) as Perms },
+];
+
+const fill = (p: Perms): Perms => Object.fromEntries(PERM_MODULES.map((m) => [m.key, p[m.key] ?? "none"])) as Perms;
+
+/** One access level per module, posted as perm_<module>. Hidden for administrators (they have full access). */
+function PermissionGrid({ initial, idPrefix }: { initial: Perms; idPrefix: string }) {
+  const [perms, setPerms] = useState<Perms>(fill(initial));
+  return (
+    <div className="sm:col-span-2">
+      <div className="mb-2 flex flex-wrap items-center gap-2 text-sm">
+        <span className="text-slate-600">Quick set:</span>
+        {PRESETS.map((p) => (
+          <button key={p.label} type="button" className="btn !px-2 !py-1 text-xs" onClick={() => setPerms(fill(p.perms))}>{p.label}</button>
+        ))}
+        <button type="button" className="btn !px-2 !py-1 text-xs" onClick={() => setPerms(fill({}))}>Clear</button>
+      </div>
+      <div className="overflow-x-auto rounded-md border border-slate-200">
+        <table className="tbl">
+          <thead><tr><th>Module</th><th>Access</th></tr></thead>
+          <tbody>
+            {PERM_MODULES.map((m) => (
+              <tr key={m.key}>
+                <td><label htmlFor={`${idPrefix}_${m.key}`}>{m.icon} {m.label}</label></td>
+                <td>
+                  <select id={`${idPrefix}_${m.key}`} name={`perm_${m.key}`} className="input !py-1" value={perms[m.key]}
+                    onChange={(e) => setPerms({ ...perms, [m.key]: e.target.value as Level })}>
+                    {LEVELS.map((l) => <option key={l} value={l}>{LEVEL_LABELS[l]}</option>)}
+                  </select>
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+      <p className="mt-1 text-xs text-slate-500">Reports follow module access: e.g. Financial Management access shows Profit &amp; Loss and the Balance Sheet; Sales access shows the Sales report.</p>
+    </div>
+  );
+}
+
 export function UserForm() {
   const [state, action, pending] = useActionState(addUser, init);
+  const [role, setRole] = useState("user");
   const v = state.values ?? {};
   return (
     <form action={action} className="card grid gap-4 p-5 sm:grid-cols-2">
       <div><label className="label" htmlFor="u_name">Name</label><input id="u_name" name="name" required defaultValue={v.name} className="input" /></div>
       <div><label className="label" htmlFor="u_email">Email</label><input id="u_email" name="email" type="email" required defaultValue={v.email} className="input" /></div>
       <div><label className="label" htmlFor="u_pw">Temporary password (min 8)</label><input id="u_pw" name="password" type="password" minLength={8} required autoComplete="new-password" className="input" /></div>
-      <div><label className="label" htmlFor="u_role">Role</label><select id="u_role" name="role" className="input"><option value="user">User</option><option value="admin">Administrator</option></select></div>
+      <div><label className="label" htmlFor="u_role">Role</label>
+        <select id="u_role" name="role" className="input" value={role} onChange={(e) => setRole(e.target.value)}>
+          <option value="user">User (choose access below)</option><option value="admin">Administrator (full access + settings)</option>
+        </select></div>
+      {role === "user" && <PermissionGrid initial={{}} idPrefix="new" />}
       {state.error && <p role="alert" className="text-sm text-red-700 sm:col-span-2">{state.error}</p>}
+      {state.message && <p role="status" className="text-sm text-teal-700 sm:col-span-2">{state.message}</p>}
       <div className="sm:col-span-2"><button className="btn btn-primary" disabled={pending}>{pending ? "Adding…" : "Add user"}</button></div>
+    </form>
+  );
+}
+
+export interface UserRow { id: number; name: string; email: string; role: string; active: boolean; perms: Perms }
+
+export function EditUserForm({ user, isSelf }: { user: UserRow; isSelf: boolean }) {
+  const [state, action, pending] = useActionState(updateUser, init);
+  const [role, setRole] = useState(user.role);
+  const p = `u${user.id}`;
+  return (
+    <form action={action} className="grid gap-4 p-4 sm:grid-cols-2">
+      <input type="hidden" name="__id" value={user.id} />
+      <div><label className="label" htmlFor={`${p}_name`}>Name</label><input id={`${p}_name`} name="name" required defaultValue={user.name} className="input" /></div>
+      <div><label className="label" htmlFor={`${p}_role`}>Role</label>
+        <select id={`${p}_role`} name="role" className="input" value={role} onChange={(e) => setRole(e.target.value)}>
+          <option value="user">User (choose access below)</option><option value="admin">Administrator (full access + settings)</option>
+        </select></div>
+      <div><label className="label" htmlFor={`${p}_pw`}>New password (leave blank to keep)</label>
+        <input id={`${p}_pw`} name="password" type="password" minLength={8} autoComplete="new-password" className="input" /></div>
+      <div className="flex items-end">
+        <label className="flex items-center gap-2 text-sm"><input type="checkbox" name="active" defaultChecked={user.active} disabled={isSelf} />
+          Can sign in {isSelf && <span className="text-xs text-slate-500">(you cannot disable yourself)</span>}</label>
+        {isSelf && <input type="hidden" name="active" value="on" />}
+      </div>
+      {role === "user" && <PermissionGrid initial={user.perms} idPrefix={p} />}
+      {state.error && <p role="alert" className="text-sm text-red-700 sm:col-span-2">{state.error}</p>}
+      {state.message && <p role="status" className="text-sm text-teal-700 sm:col-span-2">{state.message}</p>}
+      <div className="sm:col-span-2"><button className="btn btn-primary" disabled={pending}>{pending ? "Saving…" : "Save user"}</button></div>
     </form>
   );
 }

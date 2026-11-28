@@ -1,16 +1,17 @@
 import Link from "next/link";
-import { notFound } from "next/navigation";
+import { notFound, redirect } from "next/navigation";
 import { requireSession } from "@/lib/auth";
 import { MODULES } from "@/lib/schema";
 import { navModules } from "@/lib/nav";
 import { REPORTS } from "@/lib/nav";
 
 export default async function ModuleOverview({ params }: { params: Promise<{ module: string }> }) {
-  await requireSession();
+  const s = await requireSession();
   const { module } = await params;
   const meta = MODULES.find((m) => m.key === module);
   if (!meta) notFound();
-  const nav = navModules().find((m) => m.key === module)!;
+  const nav = navModules(s).find((m) => m.key === module);
+  if (!nav) redirect(`/?error=${encodeURIComponent(`You don't have access to ${meta.label}. Ask an administrator.`)}`);
 
   return (
     <div className="mx-auto max-w-5xl">

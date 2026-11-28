@@ -1,6 +1,7 @@
 import Link from "next/link";
 import { notFound } from "next/navigation";
-import { requireSession } from "@/lib/auth";
+import { requireSession, guardPage, assertEntity } from "@/lib/auth";
+import { canEntity, actionNeeds } from "@/lib/permissions";
 import { entityMap, actionApplies } from "@/lib/schema";
 import { all } from "@/lib/db";
 import { plain } from "@/lib/format";
@@ -22,13 +23,16 @@ export default async function EntityDetail({ params, searchParams }: { params: P
   const e = entityMap[entity];
   const numId = Number(id);
   if (!e || !Number.isInteger(numId)) notFound();
+  guardPage(() => assertEntity(s, e, "view"));
   const doc = getRow(s.companyId, e, numId);
   if (!doc) notFound();
 
   const { row, lines } = doc;
   const fbrLocked = e.key === "sales_invoices" && row.fbr_status === "Accepted";
-  const locked = !!e.lock?.includes(row.status) || fbrLocked;
-  const actions = (e.actions ?? []).filter((a) => actionApplies(a, row));
+  const readOnly = !canEntity(s, e, "edit");
+  const locked = !!e.lock?.includes(row.status) || fbrLocked || readOnly;
+  const actions = (e.actions ?? []).filter((a) => actionApplies(a, row) && canEntity(s, e, actionNeeds(a)));
+  const canDelete = canEntity(s, e, "full");
   const title = row.number ?? row.name ?? row.title ?? `#${row.id}`;
   const due = Math.max(num(row.total) - num(row.paid) - num(row.credited), 0);
   const related = relatedDocs(s.companyId, e.key, row.id);
@@ -43,10 +47,10 @@ export default async function EntityDetail({ params, searchParams }: { params: P
           </h1>
           <div className="flex flex-wrap gap-2">
             {e.print && <Link href={`/e/${e.key}/${row.id}/print`} className="btn" target="_blank">🖨 Print</Link>}
-            {e.key === "sales_invoices" && ["Posted", "Partially Paid"].includes(row.status) && (
+            {e.key === "sales_invoices" && ["Posted", "Partially Paid"].includes(row.status) && canEntity(s, entityMap.receipts, "edit") && (
               <Link href={`/e/receipts/new?invoice_id=${row.id}&amount=${due.toFixed(2)}`} className="btn btn-primary">Receive payment</Link>
             )}
-            {e.key === "purchase_bills" && ["Posted", "Partially Paid"].includes(row.status) && (
+            {e.key === "purchase_bills" && ["Posted", "Partially Paid"].includes(row.status) && canEntity(s, entityMap.vendor_payments, "edit") && (
               <Link href={`/e/vendor_payments/new?bill_id=${row.id}&amount=${due.toFixed(2)}`} className="btn btn-primary">Pay bill</Link>
             )}
             {actions.map((a) => (
@@ -57,7 +61,7 @@ export default async function EntityDetail({ params, searchParams }: { params: P
                 <ConfirmButton message={a.confirm} className={`btn ${a.style === "primary" ? "btn-primary" : a.style === "danger" ? "btn-danger" : ""}`}>{a.label}</ConfirmButton>
               </form>
             ))}
-            {!locked && (
+            {!locked && canDelete && (
               <form action={deleteEntity}>
                 <input type="hidden" name="__entity" value={e.key} />
                 <input type="hidden" name="__id" value={row.id} />
@@ -71,7 +75,9 @@ export default async function EntityDetail({ params, searchParams }: { params: P
       <Flash msg={first(sp.msg)} error={first(sp.error)} />
       {locked && (
         <p className="rounded-md bg-slate-100 p-3 text-sm text-slate-600">
-          {fbrLocked ? <>This invoice was accepted by FBR and is locked from editing.</> : <>This record is <strong>{row.status}</strong> and is locked from editing.</>}
+          {fbrLocked ? <>This invoice was accepted by FBR and is locked from editing.</>
+            : e.lock?.includes(row.status) ? <>This record is <strong>{row.status}</strong> and is locked from editing.</>
+            : <>You have view-only access to {e.plural.toLowerCase()}.</>}
         </p>
       )}
 
@@ -98,7 +104,7 @@ export default async function EntityDetail({ params, searchParams }: { params: P
         </section>
       )}
 
-      {e.panel && <Panel kind={e.panel} companyId={s.companyId} row={row} />}
+      {e.panel && <Panel kind={e.panel} companyId={s.companyId} row={row} canAct={canEntity(s, e, "full")} />}
     </div>
   );
 }

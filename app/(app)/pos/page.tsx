@@ -1,9 +1,10 @@
-import { requireSession } from "@/lib/auth";
+import { requireSession, guardPage, assertModule } from "@/lib/auth";
 import { all } from "@/lib/db";
 import PosTerminal, { type PosItem } from "@/components/PosTerminal";
 
 export default async function PosPage() {
   const s = await requireSession();
+  guardPage(() => assertModule(s, "pos", "edit", "use the POS terminal"));
   const outlets = all<{ id: number; name: string }>(
     `SELECT id, name FROM warehouses WHERE company_id=? ORDER BY CASE type WHEN 'Outlet' THEN 0 ELSE 1 END, name`, s.companyId);
   const rows = all<any>(`SELECT id, code, name, barcode, sale_price, type FROM items WHERE company_id=? ORDER BY name`, s.companyId);

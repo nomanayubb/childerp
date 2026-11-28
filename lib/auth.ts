@@ -2,7 +2,8 @@ import crypto from "node:crypto";
 import { cookies } from "next/headers";
 import { redirect } from "next/navigation";
 import { all, get, run, tx } from "./db";
-import { DEFAULT_ACCOUNTS } from "./schema";
+import { DEFAULT_ACCOUNTS, entityMap, type Entity } from "./schema";
+import { parsePerms, canEntity, canModule, canReport, type Level, type Perms } from "./permissions";
 
 const COOKIE = "erp_session";
 const SESSION_DAYS = 14;
@@ -15,6 +16,7 @@ export interface Session {
   role: string;
   companyName: string;
   currency: string;
+  perms: Perms;
 }
 
 export function hashPassword(password: string): string {
@@ -55,14 +57,48 @@ export async function getSession(): Promise<Session | null> {
   const token = (await cookies()).get(COOKIE)?.value;
   if (!token) return null;
   const row = get<any>(
-    `SELECT u.id userId, u.company_id companyId, u.name, u.email, u.role,
+    `SELECT u.id userId, u.company_id companyId, u.name, u.email, u.role, u.permissions, u.active,
             c.name companyName, c.currency, s.expires_at
        FROM sessions s JOIN users u ON u.id = s.user_id JOIN companies c ON c.id = u.company_id
       WHERE s.token_hash = ?`,
     sha(token),
   );
-  if (!row || row.expires_at < new Date().toISOString()) return null;
-  return row as Session;
+  if (!row || row.expires_at < new Date().toISOString() || !row.active) return null;
+  const { permissions, active: _a, expires_at: _x, ...rest } = row;
+  void _a; void _x;
+  return { ...rest, perms: parsePerms(permissions) } as Session;
+}
+
+/** Thrown (or shown) when a signed-in user lacks access. */
+export class AccessDenied extends Error {}
+
+const LEVEL_WORD: Record<Level, string> = { none: "", view: "view", edit: "create or edit", full: "post, approve, cancel or delete" };
+
+/** Require access to a record type. Throws AccessDenied with a readable message. */
+export function assertEntity(s: Session, e: Entity | string, need: Level) {
+  const ent = typeof e === "string" ? entityMap[e] : e;
+  if (!ent) throw new Error("Unknown record type.");
+  if (!canEntity(s, ent, need)) {
+    throw new AccessDenied(`You don't have permission to ${LEVEL_WORD[need] || "open"} ${ent.plural.toLowerCase()}. Ask an administrator.`);
+  }
+}
+
+export function assertModule(s: Session, moduleKey: string, need: Level, what: string) {
+  if (!canModule(s, moduleKey, need)) throw new AccessDenied(`You don't have permission to ${what}. Ask an administrator.`);
+}
+
+export function assertReport(s: Session, reportKey: string) {
+  if (!canReport(s, reportKey)) throw new AccessDenied("You don't have permission to see this report. Ask an administrator.");
+}
+
+/** For pages: run an access check and send the user to the dashboard with a message if it fails. */
+export function guardPage(check: () => void) {
+  try {
+    check();
+  } catch (err) {
+    if (err instanceof AccessDenied) redirect(`/?error=${encodeURIComponent(err.message)}`);
+    throw err;
+  }
 }
 
 /** Use at the top of every page, server action and route handler. */
@@ -96,5 +132,7 @@ export function createCompanyWithAdmin(input: { company: string; name: string; e
 }
 
 export function listUsers(companyId: number) {
-  return all(`SELECT id, name, email, role FROM users WHERE company_id=? ORDER BY id`, companyId);
+  return all<{ id: number; name: string; email: string; role: string; active: number; permissions: string | null }>(
+    `SELECT id, name, email, role, active, permissions FROM users WHERE company_id=? ORDER BY id`, companyId,
+  ).map((u) => ({ id: u.id, name: u.name, email: u.email, role: u.role, active: !!u.active, perms: parsePerms(u.permissions) }));
 }

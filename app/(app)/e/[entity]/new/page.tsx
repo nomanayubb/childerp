@@ -1,6 +1,6 @@
 import Link from "next/link";
 import { notFound } from "next/navigation";
-import { requireSession } from "@/lib/auth";
+import { requireSession, guardPage, assertEntity } from "@/lib/auth";
 import { entityMap } from "@/lib/schema";
 import { loadFormSupport } from "@/lib/formdata";
 import { today } from "@/lib/format";
@@ -14,6 +14,7 @@ export default async function NewEntity({ params, searchParams }: { params: Prom
   const sp = await searchParams;
   const e = entityMap[entity];
   if (!e || e.noCreate) notFound();
+  guardPage(() => assertEntity(s, e, "edit"));
 
   // Allow links like /e/receipts/new?invoice_id=5 to pre-fill known fields.
   const preset: Record<string, string> = {};

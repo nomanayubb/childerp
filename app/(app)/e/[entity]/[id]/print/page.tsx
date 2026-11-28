@@ -1,5 +1,5 @@
 import { notFound } from "next/navigation";
-import { requireSession } from "@/lib/auth";
+import { requireSession, guardPage, assertEntity } from "@/lib/auth";
 import { entityMap, tableOf } from "@/lib/schema";
 import { getRow } from "@/lib/crud";
 import { get } from "@/lib/db";
@@ -24,6 +24,7 @@ export default async function PrintDoc({ params }: { params: Promise<{ entity: s
   const { entity, id } = await params;
   const e = entityMap[entity];
   if (!e || !e.print) notFound();
+  guardPage(() => assertEntity(s, e, "view"));
   const doc = getRow(s.companyId, e, Number(id));
   if (!doc) notFound();
   const { row, lines } = doc;

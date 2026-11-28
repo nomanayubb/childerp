@@ -76,12 +76,20 @@ const COMPANY_COLUMNS: [string, string][] = [
   ["fbr_scenario", "TEXT NOT NULL DEFAULT 'SN001'"],
 ];
 
+// Per-user module access (JSON, see lib/permissions.ts) and whether the user may sign in.
+const USER_COLUMNS: [string, string][] = [
+  ["permissions", "TEXT"],
+  ["active", "INTEGER NOT NULL DEFAULT 1"],
+];
+
 function syncSchema(db: DatabaseSync) {
   db.exec(CORE_SQL);
   db.exec(FBR_SQL);
-  const haveCo = new Set((db.prepare(`PRAGMA table_info("companies")`).all() as Row[]).map((c) => c.name as string));
-  for (const [name, type] of COMPANY_COLUMNS) {
-    if (!haveCo.has(name)) db.exec(`ALTER TABLE companies ADD COLUMN "${name}" ${type}`);
+  for (const [table, extra] of [["companies", COMPANY_COLUMNS], ["users", USER_COLUMNS]] as const) {
+    const have = new Set((db.prepare(`PRAGMA table_info("${table}")`).all() as Row[]).map((c) => c.name as string));
+    for (const [name, type] of extra) {
+      if (!have.has(name)) db.exec(`ALTER TABLE "${table}" ADD COLUMN "${name}" ${type}`);
+    }
   }
   const done = new Set<string>();
 

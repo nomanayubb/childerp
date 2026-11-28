@@ -1,7 +1,9 @@
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { requireSession } from "@/lib/auth";
-import { entityMap } from "@/lib/schema";
+import { entityMap, actionApplies } from "@/lib/schema";
+import { all } from "@/lib/db";
+import { plain } from "@/lib/format";
 import { getRow, num } from "@/lib/crud";
 import { deleteEntity, doAction } from "@/lib/actions";
 import { loadFormSupport } from "@/lib/formdata";
@@ -26,9 +28,10 @@ export default async function EntityDetail({ params, searchParams }: { params: P
   const { row, lines } = doc;
   const fbrLocked = e.key === "sales_invoices" && row.fbr_status === "Accepted";
   const locked = !!e.lock?.includes(row.status) || fbrLocked;
-  const actions = (e.actions ?? []).filter((a) => !a.from || a.from.includes(row.status));
+  const actions = (e.actions ?? []).filter((a) => actionApplies(a, row));
   const title = row.number ?? row.name ?? row.title ?? `#${row.id}`;
-  const due = num(row.total) - num(row.paid);
+  const due = Math.max(num(row.total) - num(row.paid) - num(row.credited), 0);
+  const related = relatedDocs(s.companyId, e.key, row.id);
 
   return (
     <div className="mx-auto max-w-5xl space-y-5">
@@ -78,7 +81,43 @@ export default async function EntityDetail({ params, searchParams }: { params: P
         {...loadFormSupport(s.companyId, e)}
       />
 
+      {related.length > 0 && (
+        <section className="card p-5">
+          <h2 className="mb-3 font-semibold">Payments, returns and credit notes</h2>
+          <table className="tbl">
+            <thead><tr><th>Document</th><th>Type</th><th>Date</th><th className="text-right">Amount</th><th>Status</th></tr></thead>
+            <tbody>
+              {related.map((r) => (
+                <tr key={`${r.entity}-${r.id}`}>
+                  <td><Link className="text-teal-700 hover:underline" href={`/e/${r.entity}/${r.id}`}>{r.number}</Link></td>
+                  <td>{r.kind}</td><td>{r.date}</td><td className="text-right">{plain(r.amount)}</td><td><span className="badge">{r.status}</span></td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </section>
+      )}
+
       {e.panel && <Panel kind={e.panel} companyId={s.companyId} row={row} />}
     </div>
   );
+}
+
+type Rel = { entity: string; id: number; number: string; kind: string; date: string; amount: number; status: string };
+
+/** Payments and credit/debit notes recorded against an invoice or bill. */
+function relatedDocs(companyId: number, entity: string, id: number): Rel[] {
+  if (entity === "sales_invoices") {
+    return [
+      ...all<Rel>(`SELECT 'receipts' entity, id, number, 'Payment received' kind, date, amount, status FROM receipts WHERE company_id=? AND invoice_id=?`, companyId, id),
+      ...all<Rel>(`SELECT 'credit_notes' entity, id, number, 'Credit note' kind, date, total amount, status FROM credit_notes WHERE company_id=? AND invoice_id=?`, companyId, id),
+    ].sort((a, b) => String(a.date).localeCompare(String(b.date)));
+  }
+  if (entity === "purchase_bills") {
+    return [
+      ...all<Rel>(`SELECT 'vendor_payments' entity, id, number, 'Payment' kind, date, amount, status FROM vendor_payments WHERE company_id=? AND bill_id=?`, companyId, id),
+      ...all<Rel>(`SELECT 'purchase_returns' entity, id, number, 'Purchase return' kind, date, total amount, status FROM purchase_returns WHERE company_id=? AND bill_id=?`, companyId, id),
+    ].sort((a, b) => String(a.date).localeCompare(String(b.date)));
+  }
+  return [];
 }

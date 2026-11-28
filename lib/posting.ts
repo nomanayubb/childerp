@@ -2,17 +2,19 @@
 // journals, status changes and document conversions.
 import { all, get, run, tx, nextNumber } from "./db";
 import { entityOrThrow, getRow, num } from "./crud";
-import { tableOf } from "./schema";
+import { tableOf, actionApplies } from "./schema";
+import { computeTrade, type TradeLineInput } from "./trade";
 
 type Row = Record<string, any>;
 const round2 = (n: number) => Math.round((n + Number.EPSILON) * 100) / 100;
+const plainAmt = (n: number) => round2(n).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 const today = () => new Date().toISOString().slice(0, 10);
 
 // ---------------------------------------------------------------- accounts
 const ACC = {
   cash: "1000", bank: "1010", ar: "1100", inventory: "1200", fixed: "1500", accdep: "1590",
   ap: "2000", tax: "2100", salaries: "2200", deductions: "2210", reval: "3200",
-  sales: "4000", gain: "4900", cogs: "5000", prodcost: "5200",
+  sales: "4000", salesReturns: "4100", gain: "4900", cogs: "5000", prodcost: "5200",
   salariesExp: "6000", depExp: "6100", generalExp: "6200", loss: "6900",
 } as const;
 
@@ -21,7 +23,8 @@ const ACC_NAMES: Record<string, [string, string]> = {
   "1200": ["Inventory", "Asset"], "1500": ["Fixed Assets", "Asset"], "1590": ["Accumulated Depreciation", "Asset"],
   "2000": ["Accounts Payable", "Liability"], "2100": ["Sales Tax (Payable)", "Liability"],
   "2200": ["Salaries Payable", "Liability"], "2210": ["Payroll Deductions Payable", "Liability"],
-  "3200": ["Revaluation Surplus", "Equity"], "4000": ["Sales Revenue", "Income"], "4900": ["Gain on Asset Disposal", "Income"],
+  "3200": ["Revaluation Surplus", "Equity"], "4000": ["Sales Revenue", "Income"], "4100": ["Sales Returns & Allowances", "Income"],
+  "4900": ["Gain on Asset Disposal", "Income"],
   "5000": ["Cost of Goods Sold", "Expense"], "5200": ["Production Costs Absorbed", "Expense"],
   "6000": ["Salaries Expense", "Expense"], "6100": ["Depreciation Expense", "Expense"],
   "6200": ["General Expenses", "Expense"], "6900": ["Loss on Asset Disposal", "Expense"],
@@ -131,6 +134,165 @@ function createLinked(companyId: number, fromKey: string, toKey: string, fromId:
   return newId;
 }
 
+// ----------------------------------------------- returns, credits, reversals
+
+/** Remove stock at a given unit cost (purchase returns, undoing a receipt) and re-average the rest. */
+export function stockOutAtCost(companyId: number, p: { item: Row; warehouseId: number; qty: number; unitCost: number; date: string; refType: string; refId: number }): number {
+  const have = stockOnHand(companyId, p.item.id, p.warehouseId);
+  if (have < p.qty - 1e-9) {
+    throw new Error(`Insufficient stock for "${p.item.name}": need ${p.qty}, only ${have} available in that warehouse.`);
+  }
+  const onHand = Math.max(stockOnHand(companyId, p.item.id), 0);
+  const remaining = onHand - p.qty;
+  if (remaining > 1e-9) {
+    const avg = Math.max((onHand * num(p.item.avg_cost) - p.qty * p.unitCost) / remaining, 0);
+    run(`UPDATE items SET avg_cost=? WHERE id=? AND company_id=?`, round2(avg), p.item.id, companyId);
+    p.item.avg_cost = round2(avg);
+  }
+  run(
+    `INSERT INTO stock_moves (company_id,item_id,warehouse_id,qty,unit_cost,date,ref_type,ref_id) VALUES (?,?,?,?,?,?,?,?)`,
+    companyId, p.item.id, p.warehouseId, -p.qty, p.unitCost, p.date, p.refType, p.refId,
+  );
+  return round2(p.qty * p.unitCost);
+}
+
+/** Undo every stock movement a document made, at the original unit costs. */
+function reverseStockMoves(companyId: number, refType: string, refId: number, date: string) {
+  const moves = all<Row>(`SELECT * FROM stock_moves WHERE company_id=? AND ref_type=? AND ref_id=? ORDER BY id`, companyId, refType, refId);
+  for (const mv of moves) {
+    const item = itemById(companyId, mv.item_id);
+    if (!item) continue;
+    const q = num(mv.qty);
+    const args = { item, warehouseId: mv.warehouse_id, unitCost: num(mv.unit_cost), date, refType: `${refType}_cancel`, refId };
+    if (q < 0) stockIn(companyId, { ...args, qty: -q });
+    else if (q > 0) stockOutAtCost(companyId, { ...args, qty: q });
+  }
+}
+
+/** Post an opposite entry for a journal and mark the original as reversed. Returns the new entry number. */
+function reverseJournal(companyId: number, je: Row, date: string, sourceId: number | null): string {
+  const lines = all<Row>(`SELECT account_id, debit, credit, memo FROM journal_entries_lines WHERE doc_id=? ORDER BY id`, je.id);
+  const number = nextNumber(companyId, "journal_entries", "JE");
+  const source = `Reversal of ${je.number}`;
+  const id = run(
+    `INSERT INTO journal_entries (company_id, number, date, memo, source, status, total_debit, source_ref, source_id)
+     VALUES (?,?,?,?,?,'Posted',?,?,?)`,
+    companyId, number, date, `Reversal of ${je.number}: ${je.memo ?? ""}`.trim(), source, num(je.total_debit), source, sourceId,
+  ).id;
+  for (const l of lines) {
+    run(`INSERT INTO journal_entries_lines (doc_id, account_id, debit, credit, memo) VALUES (?,?,?,?,?)`, id, l.account_id, num(l.credit), num(l.debit), l.memo);
+  }
+  run(`UPDATE journal_entries SET reversed_by=? WHERE id=?`, number, je.id);
+  return number;
+}
+
+/** Reverse all live journals a document posted (matched by its source label and id). */
+function reverseDocJournals(companyId: number, sourceRef: string, sourceId: number, date: string) {
+  const jes = all<Row>(
+    `SELECT * FROM journal_entries WHERE company_id=? AND source_ref=? AND source_id=? AND status='Posted' AND reversed_by IS NULL ORDER BY id`,
+    companyId, sourceRef, sourceId,
+  );
+  for (const je of jes) reverseJournal(companyId, je, date, sourceId);
+}
+
+/** Reversals are dated today, but never before the document itself. */
+const reversalDate = (docDate: string) => (today() > String(docDate) ? today() : String(docDate));
+
+/** Status of a posted invoice/bill from what has been paid and credited against it. */
+function settleStatus(total: unknown, paid: unknown, credited: unknown): string {
+  const open = round2(num(total) - num(paid) - num(credited));
+  if (open <= 0.005) return num(paid) > 0.005 ? "Paid" : "Credited";
+  return num(paid) > 0.005 ? "Partially Paid" : "Posted";
+}
+
+const openBalance = (doc: Row) => Math.max(round2(num(doc.total) - num(doc.paid) - num(doc.credited)), 0);
+
+interface ReturnKind {
+  key: "credit_notes" | "purchase_returns";
+  srcTable: "sales_invoices" | "purchase_bills";
+  link: "invoice_id" | "bill_id";
+  docWord: string;   // "invoice" / "bill"
+}
+const CREDIT: ReturnKind = { key: "credit_notes", srcTable: "sales_invoices", link: "invoice_id", docWord: "invoice" };
+const PRET: ReturnKind = { key: "purchase_returns", srcTable: "purchase_bills", link: "bill_id", docWord: "bill" };
+
+/** Item quantities on the source document minus quantities already returned on posted notes. */
+function returnableQty(companyId: number, k: ReturnKind, srcId: number, excludeId: number) {
+  const left = new Map<number, number>();
+  for (const l of all<Row>(`SELECT item_id, qty FROM "${k.srcTable}_lines" WHERE doc_id=? AND item_id IS NOT NULL`, srcId)) {
+    left.set(l.item_id, round2((left.get(l.item_id) ?? 0) + num(l.qty)));
+  }
+  const used = all<Row>(
+    `SELECT l.item_id, SUM(l.qty) q FROM "${k.key}_lines" l JOIN "${k.key}" h ON h.id=l.doc_id
+      WHERE h.company_id=? AND h."${k.link}"=? AND h.status='Posted' AND h.restock='Yes' AND h.id<>? AND l.item_id IS NOT NULL GROUP BY l.item_id`,
+    companyId, srcId, excludeId,
+  );
+  for (const u of used) if (left.has(u.item_id)) left.set(u.item_id, round2(left.get(u.item_id)! - num(u.q)));
+  return left;
+}
+
+/** Draft credit note / purchase return pre-filled with what is still returnable on the source document. */
+function createReturnDoc(companyId: number, k: ReturnKind, src: { row: Row; lines: Row[] }): number {
+  const left = returnableQty(companyId, k, src.row.id, 0);
+  const lines: Row[] = src.lines
+    .map((l): Row => {
+      if (!l.item_id) return { ...l };
+      const q = Math.min(num(l.qty), Math.max(left.get(l.item_id) ?? 0, 0));
+      left.set(l.item_id, round2((left.get(l.item_id) ?? 0) - q));
+      return { ...l, qty: q };
+    })
+    .filter((l) => num(l.qty) > 0);
+  if (!lines.length) throw new Error(`Everything on this ${k.docWord} has already been returned.`);
+  const gross = round2(lines.reduce((s, l) => s + num(l.qty) * num(l.rate), 0));
+  const discount = num(src.row.subtotal) > 0 ? round2((num(src.row.discount) * gross) / num(src.row.subtotal)) : 0;
+  const t = computeTrade(lines as TradeLineInput[], discount);
+  const number = nextNumber(companyId, k.key, k.key === "credit_notes" ? "CN" : "DN");
+  const id = run(
+    `INSERT INTO "${k.key}" (company_id, number, "${k.link}", party_id, date, reason, restock, warehouse_id, refund_from, status, subtotal, discount, tax_amount, total, refunded)
+     VALUES (?,?,?,?,?,?,?,?,?,'Draft',?,?,?,?,0)`,
+    companyId, number, src.row.id, src.row.party_id, today(), "Goods returned", "Yes",
+    src.row.warehouse_id ?? defaultWarehouse(companyId), "Bank", t.subtotal, t.discount, t.tax, t.total,
+  ).id;
+  lines.forEach((l, i) => {
+    run(
+      `INSERT INTO "${k.key}_lines" (doc_id,item_id,description,qty,rate,tax_percent,amount) VALUES (?,?,?,?,?,?,?)`,
+      id, l.item_id, l.description, l.qty, l.rate, l.tax_percent ?? 0, t.lines[i].amount,
+    );
+  });
+  return id;
+}
+
+/** Checks shared by credit notes and purchase returns before posting. Returns the source document. */
+function checkReturn(c: Ctx, k: ReturnKind): Row {
+  requireLines(c);
+  const src = get<Row>(`SELECT * FROM "${k.srcTable}" WHERE id=? AND company_id=?`, c.row[k.link], c.companyId);
+  if (!src || !["Posted", "Partially Paid", "Paid"].includes(src.status)) throw new Error(`The ${k.docWord} must be posted (and not cancelled or fully credited).`);
+  if (String(c.row.date) < String(src.date)) throw new Error(`The date cannot be before the ${k.docWord} date (${src.date}).`);
+  const prior = num(get<Row>(
+    `SELECT COALESCE(SUM(total),0) t FROM "${k.key}" WHERE company_id=? AND "${k.link}"=? AND status='Posted' AND id<>?`,
+    c.companyId, src.id, c.id,
+  )?.t);
+  const room = round2(num(src.total) - prior);
+  if (num(c.row.total) > room + 0.005) throw new Error(`This is more than the ${k.docWord} total. At most ${room.toFixed(2)} can still be credited on ${src.number}.`);
+  const left = returnableQty(c.companyId, k, src.id, c.id);
+  const want = new Map<number, number>();
+  for (const l of c.lines) {
+    if (!l.item_id) continue;
+    if (!left.has(l.item_id)) {
+      throw new Error(`"${itemById(c.companyId, l.item_id)?.name ?? "Item"}" is not on ${k.docWord} ${src.number}.`);
+    }
+    want.set(l.item_id, round2((want.get(l.item_id) ?? 0) + num(l.qty)));
+  }
+  if (c.row.restock === "Yes") {
+    for (const [itemId, q] of want) {
+      if (q > (left.get(itemId) ?? 0) + 1e-9) {
+        throw new Error(`Only ${Math.max(left.get(itemId) ?? 0, 0)} of "${itemById(c.companyId, itemId)?.name ?? "item"}" can still be returned on ${src.number}.`);
+      }
+    }
+  }
+  return src;
+}
+
 // ------------------------------------------------------------ action router
 export interface ActionResult { message: string; redirect?: string }
 
@@ -143,6 +305,7 @@ export function runAction(companyId: number, entityKey: string, id: number, acti
     const def = e.actions?.find((a) => a.key === action);
     if (!def) throw new Error("Unknown action.");
     if (def.from && !def.from.includes(doc.row.status)) throw new Error(`Not allowed while status is ${doc.row.status}.`);
+    if (!actionApplies(def, doc.row)) throw new Error(`"${def.label}" is not available for this record.`);
 
     const fn = HANDLERS[`${entityKey}.${action}`];
     if (!fn) throw new Error("Action not implemented.");
@@ -218,16 +381,85 @@ const HANDLERS: Record<string, Handler> = {
     const inv = get<Row>(`SELECT * FROM sales_invoices WHERE id=? AND company_id=?`, c.row.invoice_id, c.companyId);
     if (!inv || !["Posted", "Partially Paid"].includes(inv.status)) throw new Error("Invoice is not open for payment.");
     const amount = round2(num(c.row.amount));
-    const due = round2(num(inv.total) - num(inv.paid));
+    const due = openBalance(inv);
     if (amount > due + 0.005) throw new Error(`Amount exceeds the outstanding balance of ${due}.`);
     postJournal(c.companyId, {
       date: c.row.date, memo: `Receipt ${c.row.number} for ${inv.number}`, source: `Receipt ${c.row.number}`, sourceId: c.id,
       lines: [{ code: c.row.method === "Cash" ? ACC.cash : ACC.bank, debit: amount }, { code: ACC.ar, credit: amount }],
     });
     const paid = round2(num(inv.paid) + amount);
-    run(`UPDATE sales_invoices SET paid=?, status=? WHERE id=?`, paid, paid >= num(inv.total) - 0.005 ? "Paid" : "Partially Paid", inv.id);
+    run(`UPDATE sales_invoices SET paid=?, status=? WHERE id=?`, paid, settleStatus(inv.total, paid, inv.credited), inv.id);
     setStatus(c.table, c.companyId, c.id, "Posted");
     return { message: "Receipt posted." };
+  },
+  "receipts.reverse": (c) => {
+    const inv = get<Row>(`SELECT * FROM sales_invoices WHERE id=? AND company_id=?`, c.row.invoice_id, c.companyId);
+    if (!inv) throw new Error("Invoice not found.");
+    reverseDocJournals(c.companyId, `Receipt ${c.row.number}`, c.id, reversalDate(c.row.date));
+    const paid = Math.max(round2(num(inv.paid) - num(c.row.amount)), 0);
+    run(`UPDATE sales_invoices SET paid=?, status=? WHERE id=?`, paid, settleStatus(inv.total, paid, inv.credited), inv.id);
+    setStatus(c.table, c.companyId, c.id, "Reversed");
+    return { message: `Receipt reversed. ${inv.number} is open again for ${plainAmt(openBalance({ ...inv, paid }))}.` };
+  },
+  "sales_invoices.credit": (c) => {
+    const id = createReturnDoc(c.companyId, CREDIT, { row: c.row, lines: c.lines });
+    return { message: "Draft credit note created. Adjust the quantities, then post it.", redirect: `/e/credit_notes/${id}` };
+  },
+  "sales_invoices.cancel": (c) => {
+    if (num(c.row.paid) > 0 || num(c.row.credited) > 0) throw new Error("This invoice has payments or credit notes. Reverse those first, or issue a credit note instead.");
+    if (c.row.fbr_status === "Accepted") throw new Error("This invoice was accepted by FBR and cannot be cancelled. Issue a credit note instead.");
+    const date = reversalDate(c.row.date);
+    reverseDocJournals(c.companyId, `Invoice ${c.row.number}`, c.id, date);
+    reverseStockMoves(c.companyId, "sales_invoices", c.id, date);
+    setStatus(c.table, c.companyId, c.id, "Cancelled");
+    return { message: `Invoice ${c.row.number} cancelled. Stock and ledger entries were reversed.` };
+  },
+  "credit_notes.post": (c) => {
+    const inv = checkReturn(c, CREDIT);
+    const total = round2(num(c.row.total));
+    const applied = Math.min(total, openBalance(inv));
+    const refund = round2(total - applied);
+    let costBack = 0;
+    if (c.row.restock === "Yes") {
+      const wh = c.row.warehouse_id ?? inv.warehouse_id ?? defaultWarehouse(c.companyId);
+      for (const l of c.lines) {
+        const item = l.item_id ? itemById(c.companyId, l.item_id) : undefined;
+        if (!isStockItem(item) || num(l.qty) <= 0) continue;
+        // Back into stock at the cost it left with, so COGS is undone exactly.
+        const orig = get<Row>(`SELECT unit_cost FROM stock_moves WHERE company_id=? AND ref_type='sales_invoices' AND ref_id=? AND item_id=? ORDER BY id LIMIT 1`, c.companyId, inv.id, item!.id);
+        const unitCost = orig ? num(orig.unit_cost) : num(item!.avg_cost);
+        stockIn(c.companyId, { item: item!, warehouseId: wh, qty: num(l.qty), unitCost, date: c.row.date, refType: "credit_notes", refId: c.id });
+        costBack += num(l.qty) * unitCost;
+      }
+    }
+    costBack = round2(costBack);
+    postJournal(c.companyId, {
+      date: c.row.date, memo: `Credit note ${c.row.number} on ${inv.number}`, source: `Credit note ${c.row.number}`, sourceId: c.id,
+      lines: [
+        { code: ACC.salesReturns, debit: round2(num(c.row.subtotal) - num(c.row.discount)) },
+        { code: ACC.tax, debit: num(c.row.tax_amount) },
+        { code: ACC.ar, credit: applied },
+        { code: c.row.refund_from === "Cash" ? ACC.cash : ACC.bank, credit: refund, memo: refund > 0 ? "Refund to customer" : undefined },
+        { code: ACC.inventory, debit: costBack },
+        { code: ACC.cogs, credit: costBack },
+      ],
+    });
+    // Only the part that reduced the balance counts against the invoice; the refund was paid out in cash.
+    const credited = round2(num(inv.credited) + applied);
+    run(`UPDATE sales_invoices SET credited=?, status=? WHERE id=?`, credited, settleStatus(inv.total, inv.paid, credited), inv.id);
+    run(`UPDATE credit_notes SET status='Posted', refunded=? WHERE id=?`, refund, c.id);
+    return { message: refund > 0 ? `Credit note posted. ${plainAmt(refund)} is refunded to the customer.` : `Credit note posted. ${inv.number} reduced by ${plainAmt(total)}.` };
+  },
+  "credit_notes.cancel": (c) => {
+    const inv = get<Row>(`SELECT * FROM sales_invoices WHERE id=? AND company_id=?`, c.row.invoice_id, c.companyId);
+    if (!inv) throw new Error("Invoice not found.");
+    const date = reversalDate(c.row.date);
+    reverseDocJournals(c.companyId, `Credit note ${c.row.number}`, c.id, date);
+    reverseStockMoves(c.companyId, "credit_notes", c.id, date);
+    const credited = Math.max(round2(num(inv.credited) - (num(c.row.total) - num(c.row.refunded))), 0);
+    run(`UPDATE sales_invoices SET credited=?, status=? WHERE id=?`, credited, settleStatus(inv.total, inv.paid, credited), inv.id);
+    setStatus(c.table, c.companyId, c.id, "Cancelled");
+    return { message: "Credit note cancelled. Stock and ledger entries were reversed." };
   },
 
   // --------------------------------------------------------- Procurement
@@ -274,16 +506,85 @@ const HANDLERS: Record<string, Handler> = {
     const bill = get<Row>(`SELECT * FROM purchase_bills WHERE id=? AND company_id=?`, c.row.bill_id, c.companyId);
     if (!bill || !["Posted", "Partially Paid"].includes(bill.status)) throw new Error("Bill is not open for payment.");
     const amount = round2(num(c.row.amount));
-    const due = round2(num(bill.total) - num(bill.paid));
+    const due = openBalance(bill);
     if (amount > due + 0.005) throw new Error(`Amount exceeds the outstanding balance of ${due}.`);
     postJournal(c.companyId, {
       date: c.row.date, memo: `Payment ${c.row.number} for ${bill.number}`, source: `Payment ${c.row.number}`, sourceId: c.id,
       lines: [{ code: ACC.ap, debit: amount }, { code: c.row.method === "Cash" ? ACC.cash : ACC.bank, credit: amount }],
     });
     const paid = round2(num(bill.paid) + amount);
-    run(`UPDATE purchase_bills SET paid=?, status=? WHERE id=?`, paid, paid >= num(bill.total) - 0.005 ? "Paid" : "Partially Paid", bill.id);
+    run(`UPDATE purchase_bills SET paid=?, status=? WHERE id=?`, paid, settleStatus(bill.total, paid, bill.credited), bill.id);
     setStatus(c.table, c.companyId, c.id, "Posted");
     return { message: "Payment posted." };
+  },
+  "vendor_payments.reverse": (c) => {
+    const bill = get<Row>(`SELECT * FROM purchase_bills WHERE id=? AND company_id=?`, c.row.bill_id, c.companyId);
+    if (!bill) throw new Error("Bill not found.");
+    reverseDocJournals(c.companyId, `Payment ${c.row.number}`, c.id, reversalDate(c.row.date));
+    const paid = Math.max(round2(num(bill.paid) - num(c.row.amount)), 0);
+    run(`UPDATE purchase_bills SET paid=?, status=? WHERE id=?`, paid, settleStatus(bill.total, paid, bill.credited), bill.id);
+    setStatus(c.table, c.companyId, c.id, "Reversed");
+    return { message: `Payment reversed. ${bill.number} is open again for ${plainAmt(openBalance({ ...bill, paid }))}.` };
+  },
+  "purchase_bills.return": (c) => {
+    const id = createReturnDoc(c.companyId, PRET, { row: c.row, lines: c.lines });
+    return { message: "Draft purchase return created. Adjust the quantities, then post it.", redirect: `/e/purchase_returns/${id}` };
+  },
+  "purchase_bills.cancel": (c) => {
+    if (num(c.row.paid) > 0 || num(c.row.credited) > 0) throw new Error("This bill has payments or purchase returns. Reverse those first, or create a purchase return instead.");
+    const date = reversalDate(c.row.date);
+    reverseStockMoves(c.companyId, "purchase_bills", c.id, date);
+    reverseDocJournals(c.companyId, `Bill ${c.row.number}`, c.id, date);
+    setStatus(c.table, c.companyId, c.id, "Cancelled");
+    return { message: `Bill ${c.row.number} cancelled. Stock and ledger entries were reversed.` };
+  },
+  "purchase_returns.post": (c) => {
+    const bill = checkReturn(c, PRET);
+    const total = round2(num(c.row.total));
+    const applied = Math.min(total, openBalance(bill));
+    const refund = round2(total - applied);
+    const t = computeTrade(c.lines as TradeLineInput[], c.row.discount);
+    const wh = c.row.warehouse_id ?? bill.warehouse_id ?? defaultWarehouse(c.companyId);
+    let stockValue = 0, costAdj = 0;
+    c.lines.forEach((l, i) => {
+      const item = l.item_id ? itemById(c.companyId, l.item_id) : undefined;
+      const net = t.lines[i].net;
+      if (!isStockItem(item)) return;
+      if (c.row.restock === "Yes" && num(l.qty) > 0) {
+        stockValue += stockOutAtCost(c.companyId, { item: item!, warehouseId: wh, qty: num(l.qty), unitCost: net / num(l.qty), date: c.row.date, refType: "purchase_returns", refId: c.id });
+      } else {
+        costAdj += net; // price reduction on goods already received / sold
+      }
+    });
+    stockValue = round2(stockValue);
+    costAdj = round2(costAdj);
+    const expense = round2(num(c.row.subtotal) - num(c.row.discount) - stockValue - costAdj);
+    postJournal(c.companyId, {
+      date: c.row.date, memo: `Purchase return ${c.row.number} on ${bill.number}`, source: `Purchase return ${c.row.number}`, sourceId: c.id,
+      lines: [
+        { code: ACC.ap, debit: applied },
+        { code: c.row.refund_from === "Cash" ? ACC.cash : ACC.bank, debit: refund, memo: refund > 0 ? "Refund from vendor" : undefined },
+        { code: ACC.inventory, credit: stockValue },
+        { code: ACC.cogs, credit: costAdj },
+        { code: ACC.generalExp, debit: expense < 0 ? -expense : 0, credit: expense > 0 ? expense : 0 },
+        { code: ACC.tax, credit: num(c.row.tax_amount) },
+      ],
+    });
+    const credited = round2(num(bill.credited) + applied);
+    run(`UPDATE purchase_bills SET credited=?, status=? WHERE id=?`, credited, settleStatus(bill.total, bill.paid, credited), bill.id);
+    run(`UPDATE purchase_returns SET status='Posted', refunded=? WHERE id=?`, refund, c.id);
+    return { message: refund > 0 ? `Purchase return posted. The vendor owes us a refund of ${plainAmt(refund)}.` : `Purchase return posted. ${bill.number} reduced by ${plainAmt(total)}.` };
+  },
+  "purchase_returns.cancel": (c) => {
+    const bill = get<Row>(`SELECT * FROM purchase_bills WHERE id=? AND company_id=?`, c.row.bill_id, c.companyId);
+    if (!bill) throw new Error("Bill not found.");
+    const date = reversalDate(c.row.date);
+    reverseStockMoves(c.companyId, "purchase_returns", c.id, date);
+    reverseDocJournals(c.companyId, `Purchase return ${c.row.number}`, c.id, date);
+    const credited = Math.max(round2(num(bill.credited) - (num(c.row.total) - num(c.row.refunded))), 0);
+    run(`UPDATE purchase_bills SET credited=?, status=? WHERE id=?`, credited, settleStatus(bill.total, bill.paid, credited), bill.id);
+    setStatus(c.table, c.companyId, c.id, "Cancelled");
+    return { message: "Purchase return cancelled. Stock and ledger entries were reversed." };
   },
 
   // ----------------------------------------------------------- Inventory
@@ -368,6 +669,12 @@ const HANDLERS: Record<string, Handler> = {
     if (c.lines.some((l) => !l.account_id)) throw new Error("Every line needs an account.");
     run(`UPDATE journal_entries SET status='Posted', total_debit=?, source='Manual' WHERE id=?`, dr, c.id);
     return { message: "Journal posted." };
+  },
+  "journal_entries.reverse": (c) => {
+    if (c.row.source !== "Manual") throw new Error("Only manual entries can be reversed here. Cancel the source document instead.");
+    if (c.row.reversed_by) throw new Error(`Already reversed by ${c.row.reversed_by}.`);
+    const number = reverseJournal(c.companyId, c.row, reversalDate(c.row.date), c.id);
+    return { message: `Reversed by ${number}.` };
   },
 
   // ------------------------------------------------------------------ HR

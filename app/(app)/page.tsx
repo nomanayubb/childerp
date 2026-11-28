@@ -12,11 +12,16 @@ export default async function Dashboard() {
   const month = new Date().toISOString().slice(0, 7);
   const today = new Date().toISOString().slice(0, 10);
 
-  const salesMonth = n(get(`SELECT SUM(total) v FROM sales_invoices WHERE company_id=? AND status IN ('Posted','Partially Paid','Paid') AND substr(date,1,7)=?`, c, month)?.v)
-    + n(get(`SELECT SUM(total) v FROM pos_sales WHERE company_id=? AND substr(date,1,7)=?`, c, month)?.v);
-  const receivable = n(get(`SELECT SUM(total-COALESCE(paid,0)) v FROM sales_invoices WHERE company_id=? AND status IN ('Posted','Partially Paid')`, c)?.v);
-  const overdue = n(get(`SELECT SUM(total-COALESCE(paid,0)) v FROM sales_invoices WHERE company_id=? AND status IN ('Posted','Partially Paid') AND COALESCE(due_date,date) < ?`, c, today)?.v);
-  const payable = n(get(`SELECT SUM(total-COALESCE(paid,0)) v FROM purchase_bills WHERE company_id=? AND status IN ('Posted','Partially Paid')`, c)?.v);
+  // Net sales for a month: invoices + POS, less posted credit notes.
+  const monthSales = (key: string) =>
+    n(get(`SELECT SUM(total) v FROM sales_invoices WHERE company_id=? AND status IN ('Posted','Partially Paid','Paid','Credited') AND substr(date,1,7)=?`, c, key)?.v)
+    + n(get(`SELECT SUM(total) v FROM pos_sales WHERE company_id=? AND substr(date,1,7)=?`, c, key)?.v)
+    - n(get(`SELECT SUM(total) v FROM credit_notes WHERE company_id=? AND status='Posted' AND substr(date,1,7)=?`, c, key)?.v);
+  const open = `MAX(total-COALESCE(paid,0)-COALESCE(credited,0),0)`;
+  const salesMonth = monthSales(month);
+  const receivable = n(get(`SELECT SUM(${open}) v FROM sales_invoices WHERE company_id=? AND status IN ('Posted','Partially Paid')`, c)?.v);
+  const overdue = n(get(`SELECT SUM(${open}) v FROM sales_invoices WHERE company_id=? AND status IN ('Posted','Partially Paid') AND COALESCE(due_date,date) < ?`, c, today)?.v);
+  const payable = n(get(`SELECT SUM(${open}) v FROM purchase_bills WHERE company_id=? AND status IN ('Posted','Partially Paid')`, c)?.v);
   const cash = n(get(`SELECT SUM(l.debit-l.credit) v FROM journal_entries_lines l JOIN journal_entries j ON j.id=l.doc_id JOIN accounts a ON a.id=l.account_id WHERE j.company_id=? AND j.status='Posted' AND a.code IN ('1000','1010')`, c)?.v);
   const stockValue = n(get(`SELECT SUM(m.qty*i.avg_cost) v FROM stock_moves m JOIN items i ON i.id=m.item_id WHERE m.company_id=?`, c)?.v);
   const openLeads = n(get(`SELECT COUNT(*) v FROM leads WHERE company_id=? AND status NOT IN ('Won','Lost')`, c)?.v);
@@ -29,9 +34,7 @@ export default async function Dashboard() {
   for (let i = 5; i >= 0; i--) {
     const d = new Date(); d.setDate(1); d.setMonth(d.getMonth() - i);
     const key = d.toISOString().slice(0, 7);
-    const v = n(get(`SELECT SUM(total) v FROM sales_invoices WHERE company_id=? AND status IN ('Posted','Partially Paid','Paid') AND substr(date,1,7)=?`, c, key)?.v)
-      + n(get(`SELECT SUM(total) v FROM pos_sales WHERE company_id=? AND substr(date,1,7)=?`, c, key)?.v);
-    months.push({ m: key, v });
+    months.push({ m: key, v: Math.max(monthSales(key), 0) });
   }
   const max = Math.max(...months.map((x) => x.v), 1);
 

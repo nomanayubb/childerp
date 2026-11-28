@@ -5,7 +5,8 @@ import { ENTITIES, tableOf, type Field } from "./schema";
 
 // Database lives inside the project folder: <project>/data/erp.db
 const DATA_DIR = path.join(process.cwd(), "data");
-const DB_FILE = path.join(DATA_DIR, "erp.db");
+// ERP_DB_FILE lets test runs use a separate file (a plain file name, kept inside data/).
+const DB_FILE = path.join(DATA_DIR, path.basename(process.env.ERP_DB_FILE || "erp.db"));
 
 type Row = Record<string, any>;
 

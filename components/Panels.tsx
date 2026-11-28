@@ -19,6 +19,9 @@ export default function Panel({ kind, companyId, row }: { kind: string; companyI
   if (kind === "fbr") {
     const st = fbrSettings(companyId);
     const accepted = row.fbr_status === "Accepted";
+    if (row.status === "Cancelled" && !accepted) {
+      return <Box title="FBR digital invoicing"><p className="text-sm text-slate-600">This invoice is cancelled, so it will not be sent to FBR.</p></Box>;
+    }
     const problems: string[] = accepted ? [] : buildPayload(companyId, row.id).problems;
     const log = fbrLog(companyId, row.id);
     const send = (action: "validate" | "post", label: string, primary: boolean, disabled: boolean) => (
@@ -58,8 +61,8 @@ export default function Panel({ kind, companyId, row }: { kind: string; companyI
     );
   }
   if (kind === "customer") {
-    const inv = all<Row>(`SELECT id, number, date, due_date, total, paid, status FROM sales_invoices WHERE company_id=? AND party_id=? ORDER BY id DESC LIMIT 20`, companyId, row.id);
-    const open = inv.filter((i) => ["Posted", "Partially Paid"].includes(i.status)).reduce((s, i) => s + num(i.total) - num(i.paid), 0);
+    const inv = all<Row>(`SELECT id, number, date, due_date, total, paid, credited, status FROM sales_invoices WHERE company_id=? AND party_id=? ORDER BY id DESC LIMIT 20`, companyId, row.id);
+    const open = num(get<Row>(`SELECT SUM(MAX(total-COALESCE(paid,0)-COALESCE(credited,0),0)) v FROM sales_invoices WHERE company_id=? AND party_id=? AND status IN ('Posted','Partially Paid')`, companyId, row.id)?.v);
     return (
       <Box title="Account summary">
         <div className="mb-4 grid grid-cols-2 gap-4 sm:grid-cols-3">
@@ -73,8 +76,8 @@ export default function Panel({ kind, companyId, row }: { kind: string; companyI
     );
   }
   if (kind === "vendor") {
-    const bills = all<Row>(`SELECT id, number, date, due_date, total, paid, status FROM purchase_bills WHERE company_id=? AND party_id=? ORDER BY id DESC LIMIT 20`, companyId, row.id);
-    const open = bills.filter((i) => ["Posted", "Partially Paid"].includes(i.status)).reduce((s, i) => s + num(i.total) - num(i.paid), 0);
+    const bills = all<Row>(`SELECT id, number, date, due_date, total, paid, credited, status FROM purchase_bills WHERE company_id=? AND party_id=? ORDER BY id DESC LIMIT 20`, companyId, row.id);
+    const open = num(get<Row>(`SELECT SUM(MAX(total-COALESCE(paid,0)-COALESCE(credited,0),0)) v FROM purchase_bills WHERE company_id=? AND party_id=? AND status IN ('Posted','Partially Paid')`, companyId, row.id)?.v);
     return (
       <Box title="Account summary">
         <div className="mb-4"><Stat label="We owe this vendor" value={plain(open)} /></div>

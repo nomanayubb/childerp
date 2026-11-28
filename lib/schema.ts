@@ -26,6 +26,16 @@ export interface Action {
   from?: string[];       // statuses the button is available in
   style?: "primary" | "danger";
   confirm?: string;
+  hideIf?: string[];               // hide when any of these row fields is set (non-zero)
+  onlyIf?: Record<string, string>; // show only when row[field] equals the value
+}
+
+/** Whether an action button applies to this record (status + field conditions). */
+export function actionApplies(a: Action, row: Record<string, unknown>): boolean {
+  if (a.from && !a.from.includes(String(row.status ?? ""))) return false;
+  if (a.hideIf?.some((f) => row[f] != null && row[f] !== "" && Number(row[f]) !== 0)) return false;
+  if (a.onlyIf && Object.entries(a.onlyIf).some(([f, v]) => String(row[f] ?? "") !== v)) return false;
+  return true;
 }
 
 export interface Entity {
@@ -269,16 +279,17 @@ export const ENTITIES: Entity[] = [
   },
   {
     key: "sales_invoices", module: "sales", label: "Sales invoice", plural: "Sales Invoices",
-    numbered: "INV", trade: true, print: true, lock: ["Posted", "Partially Paid", "Paid"],
+    numbered: "INV", trade: true, print: true, lock: ["Posted", "Partially Paid", "Paid", "Credited", "Cancelled"],
     fields: [
       t("number", "Invoice no.", { readonly: true, list: true }),
       r("party_id", "Customer", "customers", { required: true, list: true }),
       d("date", "Date", { required: true, list: true }),
       d("due_date", "Due date", { list: true }),
       r("warehouse_id", "Deliver from", "warehouses", { refWhere: "1=1", help: "Stock is issued from this warehouse when posted" }),
-      status(["Draft", "Posted", "Partially Paid", "Paid"]),
+      status(["Draft", "Posted", "Partially Paid", "Paid", "Credited", "Cancelled"]),
       ...tradeTotals(),
       m("paid", "Received", { readonly: true, default: 0, list: true }),
+      m("credited", "Credit notes", { readonly: true, default: 0 }),
       s("fbr_status", "FBR status", ["Not submitted", "Accepted", "Rejected"], { readonly: true, list: true }),
       t("fbr_invoice_no", "FBR invoice no. (IRN)", { readonly: true }),
       t("fbr_submitted_at", "FBR date", { readonly: true }),
@@ -288,12 +299,40 @@ export const ENTITIES: Entity[] = [
     ],
     lines: tradeLines(),
     panel: "fbr",
-    actions: [{ key: "post", label: "Post invoice", from: ["Draft"], style: "primary", confirm: "Post this invoice? Stock and ledger entries will be created." }],
+    actions: [
+      { key: "post", label: "Post invoice", from: ["Draft"], style: "primary", confirm: "Post this invoice? Stock and ledger entries will be created." },
+      { key: "credit", label: "Create credit note", from: ["Posted", "Partially Paid", "Paid"] },
+      { key: "cancel", label: "Cancel invoice", from: ["Posted"], style: "danger", hideIf: ["paid", "credited", "fbr_invoice_no"], confirm: "Cancel this invoice? Its stock and ledger entries will be reversed. This cannot be undone." },
+    ],
+    labelSql: "number", sort: "id DESC",
+  },
+  {
+    key: "credit_notes", module: "sales", label: "Credit note", plural: "Credit Notes (Sales Returns)",
+    numbered: "CN", trade: true, print: true, lock: ["Posted", "Cancelled"],
+    fields: [
+      t("number", "Credit note no.", { readonly: true, list: true }),
+      r("invoice_id", "Against invoice", "sales_invoices", { required: true, list: true, refWhere: "status IN ('Posted','Partially Paid','Paid')" }),
+      r("party_id", "Customer", "customers", { readonly: true, list: true }),
+      d("date", "Date", { required: true, list: true }),
+      s("reason", "Reason", ["Goods returned", "Price reduction / discount", "Damaged goods", "Billing mistake", "Other"], { list: true }),
+      s("restock", "Goods come back into stock?", ["Yes", "No"], { help: "Yes adds the returned quantity back into the warehouse at its original cost." }),
+      r("warehouse_id", "Return into", "warehouses", { refWhere: "1=1" }),
+      s("refund_from", "Refund any excess from", ["Bank", "Cash"], { help: "If the customer already paid more than is now owed, the difference is refunded from this account." }),
+      status(["Draft", "Posted", "Cancelled"]),
+      ...tradeTotals(),
+      m("refunded", "Refunded", { readonly: true, default: 0 }),
+      ta("notes", "Notes"),
+    ],
+    lines: tradeLines(),
+    actions: [
+      { key: "post", label: "Post credit note", from: ["Draft"], style: "primary", confirm: "Post this credit note? The invoice balance, ledger and (if chosen) stock will be updated." },
+      { key: "cancel", label: "Cancel credit note", from: ["Posted"], style: "danger", confirm: "Cancel this credit note? Its stock and ledger entries will be reversed. This cannot be undone." },
+    ],
     labelSql: "number", sort: "id DESC",
   },
   {
     key: "receipts", module: "sales", label: "Payment received", plural: "Payment Recovery",
-    numbered: "RCT", lock: ["Posted"],
+    numbered: "RCT",
     fields: [
       t("number", "Number", { readonly: true, list: true }),
       d("date", "Date", { required: true, list: true }),
@@ -301,9 +340,13 @@ export const ENTITIES: Entity[] = [
       m("amount", "Amount", { required: true, list: true }),
       s("method", "Method", ["Cash", "Bank", "Cheque"], { list: true }),
       t("reference", "Reference / cheque no."),
-      status(["Draft", "Posted"]),
+      status(["Draft", "Posted", "Reversed"]),
     ],
-    actions: [{ key: "post", label: "Post receipt", from: ["Draft"], style: "primary" }],
+    lock: ["Posted", "Reversed"],
+    actions: [
+      { key: "post", label: "Post receipt", from: ["Draft"], style: "primary" },
+      { key: "reverse", label: "Reverse receipt", from: ["Posted"], style: "danger", confirm: "Reverse this receipt (e.g. a bounced cheque)? The invoice becomes unpaid by this amount again." },
+    ],
     labelSql: "number", sort: "id DESC",
   },
 
@@ -344,7 +387,7 @@ export const ENTITIES: Entity[] = [
   },
   {
     key: "purchase_bills", module: "procurement", label: "Purchase bill", plural: "Purchase Bills",
-    numbered: "BILL", trade: true, print: true, lock: ["Posted", "Partially Paid", "Paid"],
+    numbered: "BILL", trade: true, print: true, lock: ["Posted", "Partially Paid", "Paid", "Credited", "Cancelled"],
     fields: [
       t("number", "Number", { readonly: true, list: true }),
       r("party_id", "Vendor", "vendors", { required: true, list: true }),
@@ -352,18 +395,47 @@ export const ENTITIES: Entity[] = [
       d("date", "Date", { required: true, list: true }),
       d("due_date", "Due date", { list: true }),
       r("warehouse_id", "Receive into", "warehouses", { refWhere: "1=1" }),
-      status(["Draft", "Posted", "Partially Paid", "Paid"]),
+      status(["Draft", "Posted", "Partially Paid", "Paid", "Credited", "Cancelled"]),
       ...tradeTotals(),
       m("paid", "Paid", { readonly: true, default: 0, list: true }),
+      m("credited", "Purchase returns", { readonly: true, default: 0 }),
       ta("notes", "Notes"),
     ],
     lines: tradeLines(),
-    actions: [{ key: "post", label: "Post bill", from: ["Draft"], style: "primary", confirm: "Post this bill? Stock (cost) and ledger entries will be created." }],
+    actions: [
+      { key: "post", label: "Post bill", from: ["Draft"], style: "primary", confirm: "Post this bill? Stock (cost) and ledger entries will be created." },
+      { key: "return", label: "Create purchase return", from: ["Posted", "Partially Paid", "Paid"] },
+      { key: "cancel", label: "Cancel bill", from: ["Posted"], style: "danger", hideIf: ["paid", "credited"], confirm: "Cancel this bill? Its stock and ledger entries will be reversed. This cannot be undone." },
+    ],
+    labelSql: "number", sort: "id DESC",
+  },
+  {
+    key: "purchase_returns", module: "procurement", label: "Purchase return", plural: "Purchase Returns (Debit Notes)",
+    numbered: "DN", trade: true, print: true, lock: ["Posted", "Cancelled"],
+    fields: [
+      t("number", "Debit note no.", { readonly: true, list: true }),
+      r("bill_id", "Against bill", "purchase_bills", { required: true, list: true, refWhere: "status IN ('Posted','Partially Paid','Paid')" }),
+      r("party_id", "Vendor", "vendors", { readonly: true, list: true }),
+      d("date", "Date", { required: true, list: true }),
+      s("reason", "Reason", ["Goods returned", "Price reduction / discount", "Damaged goods", "Billing mistake", "Other"], { list: true }),
+      s("restock", "Goods sent back to vendor?", ["Yes", "No"], { help: "Yes removes the returned quantity from the warehouse." }),
+      r("warehouse_id", "Return from", "warehouses", { refWhere: "1=1" }),
+      s("refund_from", "Refund received into", ["Bank", "Cash"], { help: "If we already paid more than we now owe, the vendor's refund goes into this account." }),
+      status(["Draft", "Posted", "Cancelled"]),
+      ...tradeTotals(),
+      m("refunded", "Refund due from vendor", { readonly: true, default: 0 }),
+      ta("notes", "Notes"),
+    ],
+    lines: tradeLines(),
+    actions: [
+      { key: "post", label: "Post purchase return", from: ["Draft"], style: "primary", confirm: "Post this purchase return? The bill balance, ledger and (if chosen) stock will be updated." },
+      { key: "cancel", label: "Cancel purchase return", from: ["Posted"], style: "danger", confirm: "Cancel this purchase return? Its stock and ledger entries will be reversed. This cannot be undone." },
+    ],
     labelSql: "number", sort: "id DESC",
   },
   {
     key: "vendor_payments", module: "procurement", label: "Vendor payment", plural: "Vendor Payments",
-    numbered: "PAY", lock: ["Posted"],
+    numbered: "PAY", lock: ["Posted", "Reversed"],
     fields: [
       t("number", "Number", { readonly: true, list: true }),
       d("date", "Date", { required: true, list: true }),
@@ -371,9 +443,12 @@ export const ENTITIES: Entity[] = [
       m("amount", "Amount", { required: true, list: true }),
       s("method", "Method", ["Cash", "Bank", "Cheque"], { list: true }),
       t("reference", "Reference"),
-      status(["Draft", "Posted"]),
+      status(["Draft", "Posted", "Reversed"]),
     ],
-    actions: [{ key: "post", label: "Post payment", from: ["Draft"], style: "primary" }],
+    actions: [
+      { key: "post", label: "Post payment", from: ["Draft"], style: "primary" },
+      { key: "reverse", label: "Reverse payment", from: ["Posted"], style: "danger", confirm: "Reverse this payment? The bill becomes unpaid by this amount again." },
+    ],
     labelSql: "number", sort: "id DESC",
   },
 
@@ -432,9 +507,13 @@ export const ENTITIES: Entity[] = [
       t("source", "Source", { readonly: true, list: true }),
       status(["Draft", "Posted"]),
       m("total_debit", "Total debit", { readonly: true, list: true }),
+      t("reversed_by", "Reversed by", { readonly: true }),
     ],
     lines: [r("account_id", "Account", "accounts"), m("debit", "Debit", { default: 0 }), m("credit", "Credit", { default: 0 }), t("memo", "Memo")],
-    actions: [{ key: "post", label: "Post entry", from: ["Draft"], style: "primary", confirm: "Post? Debits must equal credits." }],
+    actions: [
+      { key: "post", label: "Post entry", from: ["Draft"], style: "primary", confirm: "Post? Debits must equal credits." },
+      { key: "reverse", label: "Reverse entry", from: ["Posted"], style: "danger", onlyIf: { source: "Manual" }, hideIf: ["reversed_by"], confirm: "Post an opposite entry dated today that cancels this one?" },
+    ],
     labelSql: "number", sort: "id DESC",
   },
   {
@@ -712,6 +791,7 @@ export const DEFAULT_ACCOUNTS: [string, string, string][] = [
   ["3100", "Retained Earnings", "Equity"],
   ["3200", "Revaluation Surplus", "Equity"],
   ["4000", "Sales Revenue", "Income"],
+  ["4100", "Sales Returns & Allowances", "Income"],
   ["4900", "Gain on Asset Disposal", "Income"],
   ["5000", "Cost of Goods Sold", "Expense"],
   ["5200", "Production Costs Absorbed", "Expense"],

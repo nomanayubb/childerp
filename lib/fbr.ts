@@ -147,9 +147,10 @@ export function describeErrors(body: Row | null): string[] {
 }
 
 export async function callFbr(companyId: number, invoiceId: number, action: FbrAction): Promise<FbrResult> {
-  const inv = get<Row>(`SELECT id, fbr_status, number FROM sales_invoices WHERE id=? AND company_id=?`, invoiceId, companyId);
+  const inv = get<Row>(`SELECT id, fbr_status, number, status FROM sales_invoices WHERE id=? AND company_id=?`, invoiceId, companyId);
   if (!inv) return { ok: false, message: "Invoice not found." };
   if (inv.fbr_status === "Accepted") return { ok: false, message: `Invoice ${inv.number} was already accepted by FBR.` };
+  if (inv.status === "Cancelled") return { ok: false, message: `Invoice ${inv.number} is cancelled and cannot be sent to FBR.` };
 
   const { payload, problems } = buildPayload(companyId, invoiceId);
   if (!payload) return { ok: false, message: "Fix these items before sending to FBR.", problems };

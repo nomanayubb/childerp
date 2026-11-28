@@ -206,6 +206,14 @@ function applyComputed(companyId: number, e: Entity, v: Row, lines: Row[], exist
       if (num(v.amount) <= 0) throw new Error("Amount must be greater than zero.");
       break;
     }
+    case "credit_notes":
+    case "purchase_returns": {
+      const [srcTable, link] = e.key === "credit_notes" ? ["sales_invoices", "invoice_id"] : ["purchase_bills", "bill_id"];
+      const src = get<Row>(`SELECT party_id, warehouse_id FROM "${srcTable}" WHERE id=? AND company_id=?`, v[link], companyId);
+      v.party_id = src?.party_id ?? null;
+      if (!v.warehouse_id) v.warehouse_id = src?.warehouse_id ?? null;
+      break;
+    }
     case "vendor_payments": {
       const bill = get<Row>(`SELECT party_id FROM purchase_bills WHERE id=? AND company_id=?`, v.bill_id, companyId);
       v.vendor_id = bill?.party_id ?? null;

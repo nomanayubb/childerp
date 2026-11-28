@@ -24,6 +24,9 @@ default chart of accounts and a "Main Warehouse" are created for you.
 | Post purchase bill | Stock in, average cost updated | Dr Inventory / Dr Tax, Cr Payables |
 | Post sales invoice | Stock out (blocked if insufficient) | Dr Receivables, Cr Sales + Tax, Dr COGS, Cr Inventory |
 | Receipt / vendor payment | - | Dr Cash/Bank, Cr Receivables (or reverse for payables) |
+| Credit note (sales return) | Returned goods back in at their original cost (optional) | Dr Sales Returns + Tax, Cr Receivables (any excess refunded from Cash/Bank), Dr Inventory, Cr COGS |
+| Purchase return (debit note) | Goods out at the bill cost (optional) | Dr Payables (any excess refunded into Cash/Bank), Cr Inventory / COGS / Expenses, Cr Tax |
+| Cancel invoice / bill, reverse receipt / payment / manual journal | Stock movements undone | Opposite journal entry posted; the original is marked "Reversed by" |
 | Stock transfer / adjustment | Moves or corrects stock | Adjustments hit Inventory |
 | Production order complete | Components out, finished goods in | Materials + labor + overhead capitalised, job cost recorded |
 | POS sale | Stock out of the outlet | Cash/Bank, Sales, Tax, COGS |
@@ -33,6 +36,19 @@ default chart of accounts and a "Main Warehouse" are created for you.
 Reports (Profit & Loss, Balance Sheet, Trial Balance, General Ledger, Cash Flow,
 Budget vs Actual, Inventory, Sales, Purchases, Receivables/Payables Aging,
 Outlet Comparison) are all computed from posted ledger and stock data.
+
+## Returns, credit notes and corrections
+
+- **Customer returns or price reductions:** open the posted invoice → **Create credit note**. It is
+  pre-filled with what can still be returned; change the quantities or rates, choose whether the goods
+  come back into stock, then **Post credit note**. It cannot exceed the invoice, or return more than was sold.
+  If the customer had already paid, the excess is refunded from the account you choose.
+- **Returns to a vendor:** open the posted bill → **Create purchase return** (debit note). Same rules.
+- **Mistakes:** an invoice or bill with no payments or returns can be **cancelled** (stock and ledger
+  are reversed; it is kept, marked Cancelled). A posted receipt or vendor payment can be **reversed**
+  (e.g. a bounced cheque). A manual journal entry can be **reversed**. Credit notes and purchase returns
+  can be cancelled. Nothing posted is ever deleted; every correction leaves an opposite entry.
+- An invoice accepted by FBR cannot be cancelled; issue a credit note instead.
 
 ## FBR digital invoicing (PRAL)
 
@@ -53,7 +69,8 @@ Tax is now set **per line** (defaults from the item), as FBR requires. Every cal
 logged on the invoice. Put FBR's official logo at `public/fbr-logo.png` to print it.
 
 Local test without credentials: `node scripts/dev-with-mock.mjs` runs the app on port 3100
-against a mock gateway (token `MOCK-TOKEN-1234567890`). Testing only.
+against a mock gateway (token `MOCK-TOKEN-1234567890`), using a separate database
+(`data/test.db`) so your real data is untouched. Testing only.
 
 Unconfirmed details to verify in the sandbox: the spec's sample is inconsistent on
 sale-type capitalisation, whether `valueSalesExcludingST` is before or after discount (we
@@ -75,10 +92,13 @@ FBR invoice number.
 - **FBR digital invoicing** is built to the official spec but has **not been run
   against the real FBR gateway** (that needs your tax registration and token). It was
   tested against a local mock that follows the spec. Run FBR's sandbox scenarios first.
-  Not supported yet: debit notes, further tax / extra tax / FED, withholding, 3rd-schedule
-  retail-price items, and sale types beyond standard, reduced, exempt and zero-rated.
+  Not supported yet: sending debit or credit notes to FBR, further tax / extra tax / FED,
+  withholding, 3rd-schedule retail-price items, and sale types beyond standard, reduced,
+  exempt and zero-rated. Credit notes are recorded in the books only; report them to FBR as
+  FBR requires (the spec limits credit notes to specific users).
 - **ZATCA** (Saudi Arabia) is not built.
-- Posted documents are locked. There is no reversal or credit-note flow yet.
+- Not reversible yet from the app: POS sales (no refund screen), stock transfers and
+  adjustments, production orders, payroll runs and asset entries. Use a manual journal for now.
 - Money is stored as decimal numbers rounded to 2 places (fine for an MVP; consider
   integer minor units before heavy production use).
 - SQLite (built into Node) is a single-server database. For many concurrent

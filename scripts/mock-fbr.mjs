@@ -6,6 +6,7 @@ import http from "node:http";
 export const MOCK_TOKEN = "MOCK-TOKEN-1234567890";
 let last = null;
 let seq = 0;
+const issued = new Set(); // FBR numbers handed out, so debit notes can reference them
 
 const digits = (v) => String(v ?? "").replace(/[^0-9]/g, "");
 
@@ -16,6 +17,13 @@ function validate(p, sandbox) {
   if (![7, 13].includes(digits(p.sellerNTNCNIC).length)) errs.push(["0401", "Seller NTN/CNIC must be 7 or 13 digits"]);
   if (p.buyerRegistrationType === "Registered" && ![7, 9, 13].includes(digits(p.buyerNTNCNIC).length)) errs.push(["0002", "Invalid Buyer Registration No or NTN"]);
   if (sandbox && !p.scenarioId) errs.push(["0200", "scenarioId is required in sandbox"]);
+  if (!["Sale Invoice", "Debit Note"].includes(p.invoiceType)) errs.push(["0003", "Invalid invoice type"]);
+  if (p.invoiceType === "Debit Note") {
+    if (!p.invoiceRefNo) errs.push(["0034", "Invoice Reference No. is mandatory requirement for debit/credit note."]);
+    else if (!issued.has(p.invoiceRefNo)) errs.push(["0035", "Reference invoice for debit/ credit note does not exists."]);
+    if (!p.reason) errs.push(["0037", "Reason is mandatory requirement for debit/credit note."]);
+    else if (p.reason === "Others" && !p.reasonRemarks) errs.push(["0039", "Reason is selected as Others. Please provide valid remarks."]);
+  } else if (p.invoiceRefNo) errs.push(["0036", "Invoice Reference No. is only for debit/credit notes."]);
   if (!Array.isArray(p.items) || !p.items.length) errs.push(["0010", "No items"]);
   const itemErrs = (p.items ?? []).map((it, i) => {
     const e = [];
@@ -66,7 +74,9 @@ export function startMock(port = 4010) {
             },
           });
         }
-        const irn = `${digits(p.sellerNTNCNIC).padStart(7, "0")}DI${Date.now()}${seq++ % 10}`;
+        // Real FBR numbers are 22 characters for an NTN seller: 7-digit NTN + "DI" + 13 digits.
+        const irn = `${digits(p.sellerNTNCNIC).padStart(7, "0").slice(-7)}DI${String(Date.now() + seq++).slice(-13)}`;
+        if (m[1] === "post") issued.add(irn);
         const ok = {
           statusCode: "00", status: "Valid", error: "",
           invoiceStatuses: p.items.map((_, i) => ({ itemSNo: String(i + 1), statusCode: "00", status: "Valid", invoiceNo: `${irn}-${i + 1}`, errorCode: "", error: "" })),

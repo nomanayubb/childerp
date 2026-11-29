@@ -2,7 +2,7 @@ import Link from "next/link";
 import { all, get } from "@/lib/db";
 import { plain } from "@/lib/format";
 import { num } from "@/lib/crud";
-import { buildPayload, fbrLog, fbrSettings } from "@/lib/fbr";
+import { buildPayload, fbrLog, fbrSettings, isFbrDoc } from "@/lib/fbr";
 import { fbrSend } from "@/lib/actions";
 
 type Row = Record<string, any>;
@@ -15,19 +15,22 @@ function Stat({ label, value }: { label: string; value: string }) {
   return <div><div className="text-xs uppercase tracking-wide text-slate-500">{label}</div><div className="text-lg font-semibold">{value}</div></div>;
 }
 
-export default function Panel({ kind, companyId, row, canAct = true }: { kind: string; companyId: number; row: Row; canAct?: boolean }) {
+export default function Panel({ kind, companyId, row, canAct = true, entity = "sales_invoices" }: { kind: string; companyId: number; row: Row; canAct?: boolean; entity?: string }) {
   if (kind === "fbr") {
     const st = fbrSettings(companyId);
+    const doc = isFbrDoc(entity) ? entity : "sales_invoices";
+    const word = doc === "sales_debit_notes" ? "debit note" : "invoice";
     const accepted = row.fbr_status === "Accepted";
     if (row.status === "Cancelled" && !accepted) {
-      return <Box title="FBR digital invoicing"><p className="text-sm text-slate-600">This invoice is cancelled, so it will not be sent to FBR.</p></Box>;
+      return <Box title="FBR digital invoicing"><p className="text-sm text-slate-600">This {word} is cancelled, so it will not be sent to FBR.</p></Box>;
     }
-    const problems: string[] = accepted ? [] : buildPayload(companyId, row.id).problems;
-    const log = fbrLog(companyId, row.id);
+    const problems: string[] = accepted ? [] : buildPayload(companyId, row.id, doc).problems;
+    const log = fbrLog(companyId, row.id, doc);
     const send = (action: "validate" | "post", label: string, primary: boolean, disabled: boolean) => (
       <form action={fbrSend}>
         <input type="hidden" name="__id" value={row.id} />
         <input type="hidden" name="__action" value={action} />
+        <input type="hidden" name="__doc" value={doc} />
         <button className={`btn ${primary ? "btn-primary" : ""}`} disabled={disabled}>{label}</button>
       </form>
     );
@@ -36,7 +39,7 @@ export default function Panel({ kind, companyId, row, canAct = true }: { kind: s
         <div className="mb-3 flex flex-wrap items-center gap-3 text-sm">
           <span className={`badge ${accepted ? "!bg-teal-100 !text-teal-800" : row.fbr_status === "Rejected" ? "!bg-red-100 !text-red-700" : ""}`}>{row.fbr_status}</span>
           <span className="badge">{st.env === "production" ? "Production" : "Sandbox"}</span>
-          {row.fbr_invoice_no && <span>IRN: <strong className="font-mono">{row.fbr_invoice_no}</strong></span>}
+          {row.fbr_invoice_no && <span>FBR number: <strong className="font-mono">{row.fbr_invoice_no}</strong></span>}
         </div>
         {!st.hasToken && <p className="mb-3 rounded bg-amber-50 p-2 text-sm text-amber-800">No FBR token saved yet. An administrator can add it under <Link className="underline" href="/settings">Settings</Link>.</p>}
         {row.fbr_error && !accepted && <p className="mb-3 rounded bg-red-50 p-2 text-sm text-red-700">FBR said: {row.fbr_error}</p>}
@@ -46,14 +49,14 @@ export default function Panel({ kind, companyId, row, canAct = true }: { kind: s
             <ul className="list-disc pl-5">{problems.map((p, i) => <li key={i}>{p}</li>)}</ul>
           </div>
         )}
-        {!accepted && !canAct && <p className="mb-3 text-sm text-slate-500">Only users with full Sales access can send invoices to FBR.</p>}
+        {!accepted && !canAct && <p className="mb-3 text-sm text-slate-500">Only users with full Sales access can send documents to FBR.</p>}
         {!accepted && canAct && (
           <div className="mb-4 flex flex-wrap gap-2">
             {send("validate", "Check with FBR", false, !st.hasToken || problems.length > 0)}
             {send("post", st.env === "production" ? "Submit to FBR (production)" : "Submit to FBR (sandbox)", true, !st.hasToken || problems.length > 0)}
           </div>
         )}
-        {accepted && <p className="mb-3 text-sm text-slate-600">Accepted by FBR on {row.fbr_submitted_at}. The invoice is locked; print it to show the QR code.</p>}
+        {accepted && <p className="mb-3 text-sm text-slate-600">Accepted by FBR on {row.fbr_submitted_at}. The {word} is locked; print it to show the QR code.</p>}
         {log.length > 0 && (
           <table className="tbl"><thead><tr><th>When</th><th>Action</th><th>Env</th><th>HTTP</th><th>Result</th></tr></thead>
             <tbody>{log.map((l) => <tr key={l.id}><td>{l.created_at}</td><td>{l.action}</td><td>{l.env}</td><td>{l.http_status ?? "—"}</td><td className={l.ok ? "text-teal-700" : "text-red-700"}>{l.message}</td></tr>)}</tbody></table>
@@ -62,8 +65,8 @@ export default function Panel({ kind, companyId, row, canAct = true }: { kind: s
     );
   }
   if (kind === "customer") {
-    const inv = all<Row>(`SELECT id, number, date, due_date, total, paid, credited, status FROM sales_invoices WHERE company_id=? AND party_id=? ORDER BY id DESC LIMIT 20`, companyId, row.id);
-    const open = num(get<Row>(`SELECT SUM(MAX(total-COALESCE(paid,0)-COALESCE(credited,0),0)) v FROM sales_invoices WHERE company_id=? AND party_id=? AND status IN ('Posted','Partially Paid')`, companyId, row.id)?.v);
+    const inv = all<Row>(`SELECT id, number, date, due_date, total + COALESCE(debited,0) total, paid, credited, status FROM sales_invoices WHERE company_id=? AND party_id=? ORDER BY id DESC LIMIT 20`, companyId, row.id);
+    const open = num(get<Row>(`SELECT SUM(MAX(total+COALESCE(debited,0)-COALESCE(paid,0)-COALESCE(credited,0),0)) v FROM sales_invoices WHERE company_id=? AND party_id=? AND status IN ('Posted','Partially Paid')`, companyId, row.id)?.v);
     return (
       <Box title="Account summary">
         <div className="mb-4 grid grid-cols-2 gap-4 sm:grid-cols-3">

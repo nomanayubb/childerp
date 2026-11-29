@@ -6,7 +6,7 @@ import { entityMap, actionApplies } from "@/lib/schema";
 import { all } from "@/lib/db";
 import { recordHistory } from "@/lib/audit";
 import { plain } from "@/lib/format";
-import { getRow, num } from "@/lib/crud";
+import { getRow, num, FBR_DOCS } from "@/lib/crud";
 import { deleteEntity, doAction } from "@/lib/actions";
 import { loadFormSupport } from "@/lib/formdata";
 import { today } from "@/lib/format";
@@ -29,13 +29,13 @@ export default async function EntityDetail({ params, searchParams }: { params: P
   if (!doc) notFound();
 
   const { row, lines } = doc;
-  const fbrLocked = e.key === "sales_invoices" && row.fbr_status === "Accepted";
+  const fbrLocked = FBR_DOCS.includes(e.key) && row.fbr_status === "Accepted";
   const readOnly = !canEntity(s, e, "edit");
   const locked = !!e.lock?.includes(row.status) || fbrLocked || readOnly;
   const actions = (e.actions ?? []).filter((a) => actionApplies(a, row) && canEntity(s, e, actionNeeds(a)));
   const canDelete = canEntity(s, e, "full");
   const title = row.number ?? row.name ?? row.title ?? `#${row.id}`;
-  const due = Math.max(num(row.total) - num(row.paid) - num(row.credited), 0);
+  const due = Math.max(num(row.total) + num(row.debited) - num(row.paid) - num(row.credited), 0);
   const related = relatedDocs(s.companyId, e.key, row.id);
   const history = recordHistory(s.companyId, e.key, row.id);
 
@@ -77,7 +77,7 @@ export default async function EntityDetail({ params, searchParams }: { params: P
       <Flash msg={first(sp.msg)} error={first(sp.error)} />
       {locked && (
         <p className="rounded-md bg-slate-100 p-3 text-sm text-slate-600">
-          {fbrLocked ? <>This invoice was accepted by FBR and is locked from editing.</>
+          {fbrLocked ? <>This {e.label.toLowerCase()} was accepted by FBR and is locked from editing.</>
             : e.lock?.includes(row.status) ? <>This record is <strong>{row.status}</strong> and is locked from editing.</>
             : <>You have view-only access to {e.plural.toLowerCase()}.</>}
         </p>
@@ -91,7 +91,7 @@ export default async function EntityDetail({ params, searchParams }: { params: P
 
       {related.length > 0 && (
         <section className="card p-5">
-          <h2 className="mb-3 font-semibold">{e.key === "pos_sales" ? "Refunds" : "Payments, returns and credit notes"}</h2>
+          <h2 className="mb-3 font-semibold">{e.key === "pos_sales" ? "Refunds" : "Payments, returns, credit and debit notes"}</h2>
           <table className="tbl">
             <thead><tr><th>Document</th><th>Type</th><th>Date</th><th className="text-right">Amount</th><th>Status</th></tr></thead>
             <tbody>
@@ -106,7 +106,7 @@ export default async function EntityDetail({ params, searchParams }: { params: P
         </section>
       )}
 
-      {e.panel && <Panel kind={e.panel} companyId={s.companyId} row={row} canAct={canEntity(s, e, "full")} />}
+      {e.panel && <Panel kind={e.panel} companyId={s.companyId} row={row} canAct={canEntity(s, e, "full")} entity={e.key} />}
 
       {history.length > 0 && (
         <details className="card">
@@ -141,6 +141,7 @@ function relatedDocs(companyId: number, entity: string, id: number): Rel[] {
     return [
       ...all<Rel>(`SELECT 'receipts' entity, id, number, 'Payment received' kind, date, amount, status FROM receipts WHERE company_id=? AND invoice_id=?`, companyId, id),
       ...all<Rel>(`SELECT 'credit_notes' entity, id, number, 'Credit note' kind, date, total amount, status FROM credit_notes WHERE company_id=? AND invoice_id=?`, companyId, id),
+      ...all<Rel>(`SELECT 'sales_debit_notes' entity, id, number, 'Debit note (extra charge)' kind, date, total amount, status FROM sales_debit_notes WHERE company_id=? AND invoice_id=?`, companyId, id),
     ].sort((a, b) => String(a.date).localeCompare(String(b.date)));
   }
   if (entity === "purchase_bills") {

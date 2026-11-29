@@ -22,8 +22,9 @@ export default async function Dashboard({ searchParams }: { searchParams: Promis
     n(get(`SELECT SUM(total) v FROM sales_invoices WHERE company_id=? AND status IN ('Posted','Partially Paid','Paid','Credited') AND substr(date,1,7)=?`, c, key)?.v)
     + n(get(`SELECT SUM(total) v FROM pos_sales WHERE company_id=? AND substr(date,1,7)=?`, c, key)?.v)
     - n(get(`SELECT SUM(total) v FROM credit_notes WHERE company_id=? AND status='Posted' AND substr(date,1,7)=?`, c, key)?.v)
-    - n(get(`SELECT SUM(total) v FROM pos_returns WHERE company_id=? AND status='Posted' AND substr(date,1,7)=?`, c, key)?.v);
-  const open = `MAX(total-COALESCE(paid,0)-COALESCE(credited,0),0)`;
+    - n(get(`SELECT SUM(total) v FROM pos_returns WHERE company_id=? AND status='Posted' AND substr(date,1,7)=?`, c, key)?.v)
+    + n(get(`SELECT SUM(total) v FROM sales_debit_notes WHERE company_id=? AND status='Posted' AND substr(date,1,7)=?`, c, key)?.v);
+  const open = `MAX(total+COALESCE(debited,0)-COALESCE(paid,0)-COALESCE(credited,0),0)`;
   const salesMonth = monthSales(month);
   const receivable = n(get(`SELECT SUM(${open}) v FROM sales_invoices WHERE company_id=? AND status IN ('Posted','Partially Paid')`, c)?.v);
   const overdue = n(get(`SELECT SUM(${open}) v FROM sales_invoices WHERE company_id=? AND status IN ('Posted','Partially Paid') AND COALESCE(due_date,date) < ?`, c, today)?.v);

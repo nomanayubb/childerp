@@ -9,7 +9,7 @@ import {
 import { get, run, tx } from "./db";
 import { deleteRow, entityOrThrow, getRow, saveRow } from "./crud";
 import { audit, describeRecord, diffRecord, recordLabel } from "./audit";
-import { callFbr, testConnection } from "./fbr";
+import { callFbr, isFbrDoc, testConnection, type FbrDoc } from "./fbr";
 import { encryptSecret } from "./secret";
 import { FBR_PROVINCES, FBR_SCENARIOS, entityMap } from "./schema";
 import { LEVELS, PERM_MODULES, actionNeeds, parsePerms, type Level, type Perms } from "./permissions";
@@ -311,21 +311,23 @@ export async function fbrSend(fd: FormData) {
   const s = await requireSession();
   const id = Number(fd.get("__id"));
   const action = fd.get("__action") === "post" ? "post" : "validate";
+  const docIn = fd.get("__doc") ?? "sales_invoices";
+  const doc: FbrDoc = isFbrDoc(docIn) ? docIn : "sales_invoices";
   try {
-    assertEntity(s, "sales_invoices", "full");
+    assertEntity(s, doc, "full");
   } catch (err) {
-    auditDenied(s, err, "sales_invoices", id);
-    redirect(`/e/sales_invoices/${id}?error=${enc(msgOf(err))}`);
+    auditDenied(s, err, doc, id);
+    redirect(`/e/${doc}/${id}?error=${enc(msgOf(err))}`);
   }
-  const r = await callFbr(s.companyId, id, action);
+  const r = await callFbr(s.companyId, id, action, doc);
   const detail = r.message.startsWith("Fix these") && r.problems?.length ? `${r.message} ${r.problems.join(" • ")}` : r.message;
-  const inv = get<any>(`SELECT number FROM sales_invoices WHERE id=? AND company_id=?`, id, s.companyId);
+  const rec = get<{ number: string }>(`SELECT number FROM "${doc}" WHERE id=? AND company_id=?`, id, s.companyId);
   audit({
-    companyId: s.companyId, user: who(s), kind: "fbr", entity: "sales_invoices", recordId: id, label: inv?.number,
+    companyId: s.companyId, user: who(s), kind: "fbr", entity: doc, recordId: id, label: rec?.number,
     summary: `${action === "post" ? "Submitted to FBR" : "Checked with FBR"}: ${r.ok ? "accepted" : "not accepted"}`, details: detail,
   });
-  revalidatePath(`/e/sales_invoices/${id}`);
-  redirect(`/e/sales_invoices/${id}?${r.ok ? "msg" : "error"}=${enc(detail.slice(0, 1200))}`);
+  revalidatePath(`/e/${doc}/${id}`);
+  redirect(`/e/${doc}/${id}?${r.ok ? "msg" : "error"}=${enc(detail.slice(0, 1200))}`);
 }
 
 export async function saveFbr(_prev: FormState, fd: FormData): Promise<FormState> {

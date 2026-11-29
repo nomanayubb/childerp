@@ -35,7 +35,9 @@ export default async function PrintDoc({ params }: { params: Promise<{ entity: s
   const party = row.party_id ? get<any>(`SELECT * FROM "${partyTable}" WHERE id=? AND company_id=?`, row.party_id, s.companyId) : null;
   const itemName = (itemId: number | null) => (itemId ? get<any>(`SELECT name FROM items WHERE id=?`, itemId)?.name : "");
   void tableOf;
-  const irn: string | null = e.key === "sales_invoices" && row.fbr_status === "Accepted" ? row.fbr_invoice_no : null;
+  const irn: string | null = (e.key === "sales_invoices" || e.key === "sales_debit_notes") && row.fbr_status === "Accepted" ? row.fbr_invoice_no : null;
+  const origIrn: string | null = e.key === "sales_debit_notes" && row.invoice_id
+    ? (get<{ fbr_invoice_no: string | null }>(`SELECT fbr_invoice_no FROM sales_invoices WHERE id=? AND company_id=?`, row.invoice_id, s.companyId)?.fbr_invoice_no ?? null) : null;
   const qr = irn ? await irnQr(irn) : null;
   const hasLogo = fs.existsSync(path.join(process.cwd(), "public", "fbr-logo.png"));
 
@@ -54,6 +56,7 @@ export default async function PrintDoc({ params }: { params: Promise<{ entity: s
           <div className="text-sm">Date: {row.date}</div>
           {row.due_date && <div className="text-sm">Due: {row.due_date}</div>}
           {row.invoice_id__label && <div className="text-sm">Against invoice: <strong>{row.invoice_id__label}</strong></div>}
+          {origIrn && <div className="text-sm">Original FBR Invoice No.: <span className="font-mono">{origIrn}</span></div>}
           {row.bill_id__label && <div className="text-sm">Against bill: <strong>{row.bill_id__label}</strong></div>}
           {row.sale_id__label && <div className="text-sm">Against receipt: <strong>{row.sale_id__label}</strong></div>}
           {e.key === "pos_returns" && row.method && <div className="text-sm">Refunded by: {row.method}</div>}

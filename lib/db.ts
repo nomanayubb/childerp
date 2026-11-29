@@ -93,10 +93,13 @@ const USER_COLUMNS: [string, string][] = [
   ["active", "INTEGER NOT NULL DEFAULT 1"],
 ];
 
+// Which kind of document an FBR call was for (invoice_id holds that document's id).
+const FBR_LOG_COLUMNS: [string, string][] = [["doc_type", "TEXT NOT NULL DEFAULT 'sales_invoices'"]];
+
 function syncSchema(db: DatabaseSync) {
   db.exec(CORE_SQL);
   db.exec(FBR_SQL);
-  for (const [table, extra] of [["companies", COMPANY_COLUMNS], ["users", USER_COLUMNS]] as const) {
+  for (const [table, extra] of [["companies", COMPANY_COLUMNS], ["users", USER_COLUMNS], ["fbr_log", FBR_LOG_COLUMNS]] as const) {
     const have = new Set((db.prepare(`PRAGMA table_info("${table}")`).all() as Row[]).map((c) => c.name as string));
     for (const [name, type] of extra) {
       if (!have.has(name)) db.exec(`ALTER TABLE "${table}" ADD COLUMN "${name}" ${type}`);

@@ -9,6 +9,9 @@ export const num = (v: unknown) => {
   return Number.isFinite(n) ? n : 0;
 };
 
+/** Documents that are reported to FBR and locked once accepted. */
+export const FBR_DOCS = ["sales_invoices", "sales_debit_notes"];
+
 export function entityOrThrow(key: string): Entity {
   const e = entityMap[key];
   if (!e) throw new Error(`Unknown entity: ${key}`);
@@ -100,8 +103,8 @@ export function saveRow(companyId: number, e: Entity, id: number | null, input: 
     const existing = id ? (get<Row>(`SELECT * FROM "${table}" WHERE id=? AND company_id=?`, id, companyId) ?? null) : null;
     if (id && !existing) throw new Error("Record not found.");
     if (existing && e.lock?.includes(existing.status)) throw new Error(`This ${e.label.toLowerCase()} is ${existing.status} and can no longer be edited.`);
-    if (existing && e.key === "sales_invoices" && existing.fbr_status === "Accepted") {
-      throw new Error("This invoice has been accepted by FBR and can no longer be edited.");
+    if (existing && FBR_DOCS.includes(e.key) && existing.fbr_status === "Accepted") {
+      throw new Error("This document has been accepted by FBR and can no longer be edited.");
     }
 
     const values: Row = {};
@@ -235,6 +238,11 @@ function applyComputed(companyId: number, e: Entity, v: Row, lines: Row[], exist
       if (!v.warehouse_id) v.warehouse_id = src?.warehouse_id ?? null;
       break;
     }
+    case "sales_debit_notes": {
+      const inv = get<Row>(`SELECT party_id FROM sales_invoices WHERE id=? AND company_id=?`, v.invoice_id, companyId);
+      v.party_id = inv?.party_id ?? null;
+      break;
+    }
     case "pos_returns": {
       const sale = get<Row>(`SELECT customer_name, warehouse_id FROM pos_sales WHERE id=? AND company_id=?`, v.sale_id, companyId);
       v.customer_name = sale?.customer_name ?? null;
@@ -280,7 +288,7 @@ export function deleteRow(companyId: number, e: Entity, id: number) {
     const row = get<Row>(`SELECT * FROM "${table}" WHERE id=? AND company_id=?`, id, companyId);
     if (!row) throw new Error("Record not found.");
     if (e.lock?.includes(row.status)) throw new Error(`A ${row.status} record cannot be deleted.`);
-    if (e.key === "sales_invoices" && row.fbr_status === "Accepted") throw new Error("An invoice accepted by FBR cannot be deleted.");
+    if (FBR_DOCS.includes(e.key) && row.fbr_status === "Accepted") throw new Error("A document accepted by FBR cannot be deleted.");
     // Refuse to delete records other records still point to.
     const sameTable = new Set(Object.values(entityMap).filter((x) => tableOf(x) === table).map((x) => x.key));
     for (const x of Object.values(entityMap)) {

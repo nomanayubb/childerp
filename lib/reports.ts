@@ -197,21 +197,27 @@ export function salesReport(companyId: number, { from, to }: Range): Report {
     `SELECT r.number, r.date, s.number invoice, COALESCE(r.customer_name,'Walk-in') customer, r.reason, r.total
        FROM pos_returns r LEFT JOIN pos_sales s ON s.id=r.sale_id
       WHERE r.company_id=? AND r.status='Posted' AND r.date BETWEEN ? AND ? ORDER BY r.date, r.id`, companyId, from, to);
+  const debits = all<Row>(
+    `SELECT d.number, d.date, i.number invoice, COALESCE(c.name,'—') customer, d.reason, d.total, d.fbr_status
+       FROM sales_debit_notes d LEFT JOIN sales_invoices i ON i.id=d.invoice_id LEFT JOIN customers c ON c.id=d.party_id
+      WHERE d.company_id=? AND d.status='Posted' AND d.date BETWEEN ? AND ? ORDER BY d.date, d.id`, companyId, from, to);
   const inv = r2(byCustomer.reduce((s, r) => s + n(r.total), 0));
   const cn = r2(credits.reduce((s, r) => s + n(r.total), 0));
   const pr = r2(posRefunds.reduce((s, r) => s + n(r.total), 0));
+  const dn = r2(debits.reduce((s, r) => s + n(r.total), 0));
   return {
     title: "Sales Report",
     summary: [
-      { label: "Invoiced", value: inv, kind: "money" },
+      { label: "Invoiced + debit notes", value: r2(inv + dn), kind: "money" },
       { label: "POS sales", value: r2(n(pos.t)), kind: "money" },
       { label: "Credit notes + POS refunds", value: -r2(cn + pr), kind: "money", tone: cn + pr ? "bad" : undefined },
-      { label: "Net sales", value: r2(inv + n(pos.t) - cn - pr), kind: "money", tone: "good" },
+      { label: "Net sales", value: r2(inv + dn + n(pos.t) - cn - pr), kind: "money", tone: "good" },
     ],
     sections: [
       { heading: "By customer (invoices)", columns: [T("customer", "Customer"), N("docs", "Invoices"), M("total", "Total"), M("credited", "Credited"), M("paid", "Received")], rows: byCustomer },
       { heading: "By item (invoices)", columns: [T("item", "Item"), N("qty", "Qty sold"), M("amount", "Amount")], rows: byItem },
       { heading: "Credit notes (sales returns)", columns: [T("number", "Credit note"), T("date", "Date"), T("invoice", "Invoice"), T("customer", "Customer"), T("reason", "Reason"), M("total", "Amount")], rows: credits, footer: credits.length ? { number: "Total", total: cn } : undefined },
+      { heading: "Debit notes (extra charges)", columns: [T("number", "Debit note"), T("date", "Date"), T("invoice", "Invoice"), T("customer", "Customer"), T("reason", "Reason"), T("fbr_status", "FBR"), M("total", "Amount")], rows: debits, footer: debits.length ? { number: "Total", total: dn } : undefined },
       { heading: "POS refunds", columns: [T("number", "Refund"), T("date", "Date"), T("invoice", "POS receipt"), T("customer", "Customer"), T("reason", "Reason"), M("total", "Amount")], rows: posRefunds, footer: posRefunds.length ? { number: "Total", total: pr } : undefined },
     ],
   };
@@ -254,7 +260,7 @@ function aging(docs: Row[], asOf: string, partyKey: string) {
   const rows = docs.map((d) => {
     const base = Date.parse(d.due_date || d.date);
     const days = Math.max(0, Math.floor((asOfMs - base) / 86400000));
-    const out = Math.max(r2(n(d.total) - n(d.paid) - n(d.credited)), 0);
+    const out = Math.max(r2(n(d.total) + n(d.debited) - n(d.paid) - n(d.credited)), 0);
     const bucket = days === 0 ? "current" : days <= 30 ? "d30" : days <= 60 ? "d60" : days <= 90 ? "d90" : "d90p";
     return { party: d[partyKey], number: d.number, due_date: d.due_date || d.date, days, outstanding: out, current: 0, d30: 0, d60: 0, d90: 0, d90p: 0, [bucket]: out };
   });
@@ -272,7 +278,7 @@ const agingCols = (partyLabel: string): Col[] => [
 
 export function receivables(companyId: number, { to }: Range): Report {
   const docs = all<Row>(
-    `SELECT i.number, i.date, i.due_date, i.total, COALESCE(i.paid,0) paid, COALESCE(i.credited,0) credited, c.name customer
+    `SELECT i.number, i.date, i.due_date, i.total, COALESCE(i.debited,0) debited, COALESCE(i.paid,0) paid, COALESCE(i.credited,0) credited, c.name customer
        FROM sales_invoices i LEFT JOIN customers c ON c.id=i.party_id
       WHERE i.company_id=? AND i.status IN ('Posted','Partially Paid') ORDER BY COALESCE(i.due_date,i.date)`, companyId);
   const a = aging(docs, to, "customer");

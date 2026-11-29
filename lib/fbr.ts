@@ -14,6 +14,16 @@ const digits = (v: unknown) => String(v ?? "").replace(/[^0-9]/g, "");
 export type FbrAction = "validate" | "post";
 export interface FbrResult { ok: boolean; message: string; irn?: string; problems?: string[] }
 
+/** Documents reported to FBR: sale invoices and (seller-issued) debit notes. */
+export type FbrDoc = "sales_invoices" | "sales_debit_notes";
+export const isFbrDoc = (k: unknown): k is FbrDoc => k === "sales_invoices" || k === "sales_debit_notes";
+const WORD: Record<FbrDoc, string> = { sales_invoices: "invoice", sales_debit_notes: "debit note" };
+
+// FBR rules for debit notes (spec v1.12 error list): within 180 days of the original
+// invoice, dated on/after it, and its sales tax may not exceed the original's.
+const DEBIT_NOTE_MAX_DAYS = 180;
+const daysBetween = (a: string, b: string) => Math.round((Date.parse(b) - Date.parse(a)) / 86_400_000);
+
 /** Gateway base URL. Only overridable through the environment (used for local testing). */
 export function baseUrl(): string {
   const u = (process.env.FBR_BASE_URL || "https://gw.fbr.gov.pk").replace(/\/+$/, "");
@@ -45,20 +55,41 @@ function token(companyId: number): string {
 const rateText = (line: Row, item: Row) => (item.fbr_rate_desc?.trim() ? item.fbr_rate_desc.trim() : `${num(line.tax_percent)}%`);
 
 /** Builds the exact JSON FBR expects, or lists what is missing. */
-export function buildPayload(companyId: number, invoiceId: number): { payload?: Row; problems: string[] } {
+export function buildPayload(companyId: number, invoiceId: number, doc: FbrDoc = "sales_invoices"): { payload?: Row; problems: string[] } {
   const problems: string[] = [];
-  const inv = get<Row>(`SELECT * FROM sales_invoices WHERE id=? AND company_id=?`, invoiceId, companyId);
-  if (!inv) return { problems: ["Invoice not found."] };
+  const inv = get<Row>(`SELECT * FROM "${doc}" WHERE id=? AND company_id=?`, invoiceId, companyId);
+  if (!inv) return { problems: [`The ${WORD[doc]} was not found.`] };
   const s = fbrSettings(companyId);
-  const lines = all<Row>(`SELECT * FROM sales_invoices_lines WHERE doc_id=? ORDER BY id`, invoiceId);
+  const lines = all<Row>(`SELECT * FROM "${doc}_lines" WHERE doc_id=? ORDER BY id`, invoiceId);
   const buyer = inv.party_id ? get<Row>(`SELECT * FROM customers WHERE id=? AND company_id=?`, inv.party_id, companyId) : undefined;
+
+  // Debit notes point at the original invoice's FBR number.
+  let refNo = "";
+  if (doc === "sales_debit_notes") {
+    const orig = get<Row>(`SELECT * FROM sales_invoices WHERE id=? AND company_id=?`, inv.invoice_id, companyId);
+    if (inv.status !== "Posted") problems.push("Post the debit note before sending it to FBR.");
+    if (!orig) problems.push("The original invoice was not found.");
+    else {
+      if (orig.fbr_status !== "Accepted" || !orig.fbr_invoice_no) problems.push(`Invoice ${orig.number} must be accepted by FBR first (it needs an FBR invoice number).`);
+      else {
+        refNo = String(orig.fbr_invoice_no);
+        if (![22, 28].includes(refNo.length)) problems.push(`Invoice ${orig.number}'s FBR number (${refNo}) is not 22 or 28 characters as FBR expects.`);
+      }
+      if (String(inv.date) < String(orig.date)) problems.push(`The debit note date must be on or after the invoice date (${orig.date}).`);
+      else if (daysBetween(orig.date, inv.date) > DEBIT_NOTE_MAX_DAYS) problems.push(`FBR only accepts debit notes within ${DEBIT_NOTE_MAX_DAYS} days of the invoice date (${orig.date}).`);
+      if (num(inv.tax_amount) > num(orig.tax_amount) + 0.005) problems.push(`FBR does not allow a debit note's sales tax (${inv.tax_amount}) to exceed the original invoice's (${orig.tax_amount}).`);
+    }
+    if (!String(inv.reason ?? "").trim()) problems.push("Choose a reason (FBR requires one).");
+    if (inv.reason === "Others" && !String(inv.reason_remarks ?? "").trim()) problems.push("Fill in the reason remarks (FBR requires them when the reason is Others).");
+    lines.forEach((l, i) => { if (num(l.qty) * num(l.rate) <= 0) problems.push(`Line ${i + 1} has no amount.`); });
+  }
 
   const sellerId = digits(s.ntn);
   if (![7, 13].includes(sellerId.length)) problems.push("Company NTN/CNIC must be 7 or 13 digits (Settings → Company profile).");
   if (!s.province) problems.push("Company province is not set (Settings → FBR digital invoicing).");
   if (!s.address?.trim()) problems.push("Company address is empty (Settings → Company profile).");
 
-  if (!buyer) problems.push("Select a customer on the invoice.");
+  if (!buyer) problems.push(`Select a customer on the ${WORD[doc]}.`);
   else {
     const buyerId = digits(buyer.ntn);
     if (buyer.registration_type !== "Unregistered" && ![7, 9, 13].includes(buyerId.length)) {
@@ -68,10 +99,10 @@ export function buildPayload(companyId: number, invoiceId: number): { payload?: 
     if (!buyer.province) problems.push(`Customer "${buyer.name}" has no province.`);
     if (!buyer.address?.trim()) problems.push(`Customer "${buyer.name}" has no address.`);
   }
-  if (!lines.length) problems.push("The invoice has no lines.");
+  if (!lines.length) problems.push(`The ${WORD[doc]} has no lines.`);
 
   const t = computeTrade(lines as any, inv.discount);
-  if (Math.abs(t.total - num(inv.total)) > 0.005) problems.push("Saved invoice totals are out of date. Open the invoice and save it once, then retry.");
+  if (Math.abs(t.total - num(inv.total)) > 0.005) problems.push(`Saved ${WORD[doc]} totals are out of date. Open it and save it once, then retry.`);
 
   const items: Row[] = [];
   lines.forEach((l, i) => {
@@ -106,7 +137,7 @@ export function buildPayload(companyId: number, invoiceId: number): { payload?: 
 
   if (problems.length) return { problems };
   const payload: Row = {
-    invoiceType: "Sale Invoice",
+    invoiceType: doc === "sales_debit_notes" ? "Debit Note" : "Sale Invoice",
     invoiceDate: inv.date,
     sellerNTNCNIC: sellerId,
     sellerBusinessName: s.name,
@@ -117,21 +148,25 @@ export function buildPayload(companyId: number, invoiceId: number): { payload?: 
     buyerProvince: buyer!.province,
     buyerAddress: buyer!.address.trim(),
     buyerRegistrationType: buyer!.registration_type === "Unregistered" ? "Unregistered" : "Registered",
-    invoiceRefNo: "",
+    invoiceRefNo: refNo,
+    // The v1.12 spec requires a reason for debit notes (errors 0037/0039) but does not
+    // name the JSON field; "reason"/"reasonRemarks" are our best reading. Confirm in sandbox.
+    ...(doc === "sales_debit_notes" ? { reason: String(inv.reason), reasonRemarks: String(inv.reason_remarks ?? "").trim() } : {}),
     ...(s.env === "sandbox" ? { scenarioId: inv.fbr_scenario || s.scenario } : {}),
     items,
   };
   return { payload, problems: [] };
 }
 
-const inFlight = ((globalThis as any).__fbrInFlight ??= new Set<number>()) as Set<number>;
+const g = globalThis as unknown as { __fbrInFlightDocs?: Set<string> };
+const inFlight = (g.__fbrInFlightDocs ??= new Set<string>());
 
 function cap(text: string, max = 20000) { return text.length > max ? text.slice(0, max) + "…[truncated]" : text; }
 
-function logCall(companyId: number, invoiceId: number, action: string, env: string, httpStatus: number | null, ok: boolean, message: string, req: unknown, res: unknown) {
+function logCall(companyId: number, doc: FbrDoc, invoiceId: number, action: string, env: string, httpStatus: number | null, ok: boolean, message: string, req: unknown, res: unknown) {
   run(
-    `INSERT INTO fbr_log (company_id, invoice_id, action, env, http_status, ok, message, request_json, response_json) VALUES (?,?,?,?,?,?,?,?,?)`,
-    companyId, invoiceId, action, env, httpStatus, ok ? 1 : 0, message.slice(0, 1000), cap(JSON.stringify(req)), cap(typeof res === "string" ? res : JSON.stringify(res)),
+    `INSERT INTO fbr_log (company_id, doc_type, invoice_id, action, env, http_status, ok, message, request_json, response_json) VALUES (?,?,?,?,?,?,?,?,?,?)`,
+    companyId, doc, invoiceId, action, env, httpStatus, ok ? 1 : 0, message.slice(0, 1000), cap(JSON.stringify(req)), cap(typeof res === "string" ? res : JSON.stringify(res)),
   );
 }
 
@@ -146,23 +181,27 @@ export function describeErrors(body: Row | null): string[] {
   return out;
 }
 
-export async function callFbr(companyId: number, invoiceId: number, action: FbrAction): Promise<FbrResult> {
-  const inv = get<Row>(`SELECT id, fbr_status, number, status FROM sales_invoices WHERE id=? AND company_id=?`, invoiceId, companyId);
-  if (!inv) return { ok: false, message: "Invoice not found." };
-  if (inv.fbr_status === "Accepted") return { ok: false, message: `Invoice ${inv.number} was already accepted by FBR.` };
-  if (inv.status === "Cancelled") return { ok: false, message: `Invoice ${inv.number} is cancelled and cannot be sent to FBR.` };
+export async function callFbr(companyId: number, invoiceId: number, action: FbrAction, doc: FbrDoc = "sales_invoices"): Promise<FbrResult> {
+  const word = WORD[doc];
+  const Word = word[0].toUpperCase() + word.slice(1);
+  const inv = get<Row>(`SELECT id, fbr_status, number, status FROM "${doc}" WHERE id=? AND company_id=?`, invoiceId, companyId);
+  if (!inv) return { ok: false, message: `${Word} not found.` };
+  if (inv.fbr_status === "Accepted") return { ok: false, message: `${Word} ${inv.number} was already accepted by FBR.` };
+  if (inv.status === "Cancelled") return { ok: false, message: `${Word} ${inv.number} is cancelled and cannot be sent to FBR.` };
 
-  const { payload, problems } = buildPayload(companyId, invoiceId);
+  const { payload, problems } = buildPayload(companyId, invoiceId, doc);
   if (!payload) return { ok: false, message: "Fix these items before sending to FBR.", problems };
 
-  if (inFlight.has(invoiceId)) return { ok: false, message: "This invoice is already being sent to FBR. Wait for the result." };
-  inFlight.add(invoiceId);
+  const key = `${doc}:${invoiceId}`;
+  if (inFlight.has(key)) return { ok: false, message: `This ${word} is already being sent to FBR. Wait for the result.` };
+  inFlight.add(key);
   const s = fbrSettings(companyId);
   try {
     const path = (action === "post" ? "postinvoicedata" : "validateinvoicedata") + (s.env === "sandbox" ? "_sb" : "");
     let res: Response;
     let text = "";
     try {
+      // Debit notes go to the same endpoints as invoices; invoiceType tells them apart.
       res = await fetch(`${baseUrl()}/di_data/v1/di/${path}`, {
         method: "POST",
         headers: { "Content-Type": "application/json", Authorization: `Bearer ${token(companyId)}` },
@@ -174,10 +213,10 @@ export async function callFbr(companyId: number, invoiceId: number, action: FbrA
     } catch (err) {
       // We cannot know whether FBR processed it, so never mark it Rejected.
       const msg = err instanceof Error ? err.message : "Network error";
-      logCall(companyId, invoiceId, action, s.env, null, false, `Network error: ${msg}`, payload, "");
+      logCall(companyId, doc, invoiceId, action, s.env, null, false, `Network error: ${msg}`, payload, "");
       return {
         ok: false,
-        message: `Could not confirm the result (${msg}). Before retrying, check the IRIS portal in case FBR already accepted this invoice.`,
+        message: `Could not confirm the result (${msg}). Before retrying, check the IRIS portal in case FBR already accepted this ${word}.`,
       };
     }
 
@@ -185,12 +224,12 @@ export async function callFbr(companyId: number, invoiceId: number, action: FbrA
     try { body = JSON.parse(text); } catch { /* non-JSON body */ }
 
     if (res.status === 401) {
-      logCall(companyId, invoiceId, action, s.env, 401, false, "Unauthorized (401)", payload, text);
+      logCall(companyId, doc, invoiceId, action, s.env, 401, false, "Unauthorized (401)", payload, text);
       return { ok: false, message: "FBR rejected the security token (401). Check the token and the Sandbox/Production setting." };
     }
     if (res.status >= 500) {
-      logCall(companyId, invoiceId, action, s.env, res.status, false, `FBR server error ${res.status}`, payload, text);
-      return { ok: false, message: `FBR returned a server error (${res.status}). The invoice was not accepted; retry later. If unsure, check the IRIS portal first.` };
+      logCall(companyId, doc, invoiceId, action, s.env, res.status, false, `FBR server error ${res.status}`, payload, text);
+      return { ok: false, message: `FBR returned a server error (${res.status}). The ${word} was not accepted; retry later. If unsure, check the IRIS portal first.` };
     }
 
     const vr = body?.validationResponse;
@@ -200,11 +239,11 @@ export async function callFbr(companyId: number, invoiceId: number, action: FbrA
     const irn = typeof body?.invoiceNumber === "string" ? body.invoiceNumber : undefined;
 
     if (valid && (action === "validate" || irn)) {
-      const msg = action === "validate" ? "FBR says this invoice is valid. Nothing was submitted." : `Accepted by FBR. Invoice number ${irn}.`;
-      logCall(companyId, invoiceId, action, s.env, res.status, true, msg, payload, text);
+      const msg = action === "validate" ? `FBR says this ${word} is valid. Nothing was submitted.` : `Accepted by FBR. FBR number ${irn}.`;
+      logCall(companyId, doc, invoiceId, action, s.env, res.status, true, msg, payload, text);
       if (action === "post") {
         run(
-          `UPDATE sales_invoices SET fbr_status='Accepted', fbr_invoice_no=?, fbr_submitted_at=?, fbr_error='' WHERE id=? AND company_id=?`,
+          `UPDATE "${doc}" SET fbr_status='Accepted', fbr_invoice_no=?, fbr_submitted_at=?, fbr_error='' WHERE id=? AND company_id=?`,
           irn, body?.dated ?? new Date().toISOString().replace("T", " ").slice(0, 19), invoiceId, companyId,
         );
       }
@@ -212,13 +251,13 @@ export async function callFbr(companyId: number, invoiceId: number, action: FbrA
     }
 
     const reason = errors.length ? errors.join(" | ") : `Unexpected FBR response (HTTP ${res.status}).`;
-    logCall(companyId, invoiceId, action, s.env, res.status, false, reason, payload, text);
+    logCall(companyId, doc, invoiceId, action, s.env, res.status, false, reason, payload, text);
     if (action === "post") {
-      run(`UPDATE sales_invoices SET fbr_status='Rejected', fbr_error=? WHERE id=? AND company_id=?`, reason.slice(0, 1000), invoiceId, companyId);
+      run(`UPDATE "${doc}" SET fbr_status='Rejected', fbr_error=? WHERE id=? AND company_id=?`, reason.slice(0, 1000), invoiceId, companyId);
     }
     return { ok: false, message: reason, problems: errors };
   } finally {
-    inFlight.delete(invoiceId);
+    inFlight.delete(key);
   }
 }
 
@@ -238,9 +277,9 @@ export async function testConnection(companyId: number): Promise<FbrResult> {
   }
 }
 
-export function fbrLog(companyId: number, invoiceId: number) {
+export function fbrLog(companyId: number, invoiceId: number, doc: FbrDoc = "sales_invoices") {
   return all<Row>(
-    `SELECT id, action, env, http_status, ok, message, created_at FROM fbr_log WHERE company_id=? AND invoice_id=? ORDER BY id DESC LIMIT 8`,
-    companyId, invoiceId,
+    `SELECT id, action, env, http_status, ok, message, created_at FROM fbr_log WHERE company_id=? AND doc_type=? AND invoice_id=? ORDER BY id DESC LIMIT 8`,
+    companyId, doc, invoiceId,
   );
 }

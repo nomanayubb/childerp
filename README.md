@@ -100,6 +100,16 @@ Setup, in order:
 5. After FBR accepts, the invoice gets its FBR invoice number, is locked, and prints with
    the number and a QR code (version 2, 1 x 1 inch).
 
+**Debit notes** (charging a customer more on an invoice, e.g. undercharged price): open the posted
+invoice → **Create debit note**, enter the extra amount per unit (remove lines that do not change),
+choose a reason, post it, then **Submit to FBR**. It is sent as invoice type "Debit Note" with the
+original invoice's FBR number. Before sending, the app checks FBR's documented rules: the original
+invoice must already be accepted by FBR; the debit note must be dated on/after it and within 180
+days; its sales tax may not exceed the original invoice's; a reason is required (remarks too for
+"Others"). The customer then owes the extra amount on that invoice. An accepted debit note is
+locked and prints with its FBR number and QR code. **Unconfirmed:** the spec requires a reason but
+does not name the JSON field; we send `reason` and `reasonRemarks`. Confirm in the sandbox.
+
 Tax is now set **per line** (defaults from the item), as FBR requires. Every call is
 logged on the invoice. Put FBR's official logo at `public/fbr-logo.png` to print it.
 
@@ -127,7 +137,7 @@ FBR invoice number.
 - **FBR digital invoicing** is built to the official spec but has **not been run
   against the real FBR gateway** (that needs your tax registration and token). It was
   tested against a local mock that follows the spec. Run FBR's sandbox scenarios first.
-  Not supported yet: sending debit or credit notes to FBR, further tax / extra tax / FED,
+  Not supported yet: sending credit notes to FBR, further tax / extra tax / FED,
   withholding, 3rd-schedule retail-price items, and sale types beyond standard, reduced,
   exempt and zero-rated. Credit notes are recorded in the books only; report them to FBR as
   FBR requires (the spec limits credit notes to specific users).

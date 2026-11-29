@@ -204,7 +204,9 @@ function settleStatus(total: unknown, paid: unknown, credited: unknown): string 
   return num(paid) > 0.005 ? "Partially Paid" : "Posted";
 }
 
-const openBalance = (doc: Row) => Math.max(round2(num(doc.total) - num(doc.paid) - num(doc.credited)), 0);
+/** What the document is worth now: its total plus any debit notes (extra charges) on it. */
+const grossOf = (doc: Row) => round2(num(doc.total) + num(doc.debited));
+const openBalance = (doc: Row) => Math.max(round2(grossOf(doc) - num(doc.paid) - num(doc.credited)), 0);
 
 interface ReturnKind {
   key: "credit_notes" | "purchase_returns" | "pos_returns";
@@ -291,7 +293,7 @@ function checkReturn(c: Ctx, k: ReturnKind): Row {
     `SELECT COALESCE(SUM(total),0) t FROM "${k.key}" WHERE company_id=? AND "${k.link}"=? AND status='Posted' AND id<>?`,
     c.companyId, src.id, c.id,
   )?.t);
-  const room = round2(num(src.total) - prior);
+  const room = round2(grossOf(src) - prior);
   // Per-line tax rounding can differ from the original by a paisa per line.
   const slack = 0.005 + 0.005 * c.lines.length;
   if (num(c.row.total) > room + slack) throw new Error(`This is more than the ${k.docWord} total. At most ${room.toFixed(2)} can still be ${k.key === "pos_returns" ? "refunded" : "credited"} on ${src.number}.`);
@@ -409,7 +411,7 @@ const HANDLERS: Record<string, Handler> = {
       lines: [{ code: c.row.method === "Cash" ? ACC.cash : ACC.bank, debit: amount }, { code: ACC.ar, credit: amount }],
     });
     const paid = round2(num(inv.paid) + amount);
-    run(`UPDATE sales_invoices SET paid=?, status=? WHERE id=?`, paid, settleStatus(inv.total, paid, inv.credited), inv.id);
+    run(`UPDATE sales_invoices SET paid=?, status=? WHERE id=?`, paid, settleStatus(grossOf(inv), paid, inv.credited), inv.id);
     setStatus(c.table, c.companyId, c.id, "Posted");
     return { message: "Receipt posted." };
   },
@@ -418,7 +420,7 @@ const HANDLERS: Record<string, Handler> = {
     if (!inv) throw new Error("Invoice not found.");
     reverseDocJournals(c.companyId, `Receipt ${c.row.number}`, c.id, reversalDate(c.row.date));
     const paid = Math.max(round2(num(inv.paid) - num(c.row.amount)), 0);
-    run(`UPDATE sales_invoices SET paid=?, status=? WHERE id=?`, paid, settleStatus(inv.total, paid, inv.credited), inv.id);
+    run(`UPDATE sales_invoices SET paid=?, status=? WHERE id=?`, paid, settleStatus(grossOf(inv), paid, inv.credited), inv.id);
     setStatus(c.table, c.companyId, c.id, "Reversed");
     return { message: `Receipt reversed. ${inv.number} is open again for ${plainAmt(openBalance({ ...inv, paid }))}.` };
   },
@@ -427,7 +429,7 @@ const HANDLERS: Record<string, Handler> = {
     return { message: "Draft credit note created. Adjust the quantities, then post it.", redirect: `/e/credit_notes/${id}` };
   },
   "sales_invoices.cancel": (c) => {
-    if (num(c.row.paid) > 0 || num(c.row.credited) > 0) throw new Error("This invoice has payments or credit notes. Reverse those first, or issue a credit note instead.");
+    if (num(c.row.paid) > 0 || num(c.row.credited) > 0 || num(c.row.debited) > 0) throw new Error("This invoice has payments, credit notes or debit notes. Reverse those first, or issue a credit note instead.");
     if (c.row.fbr_status === "Accepted") throw new Error("This invoice was accepted by FBR and cannot be cancelled. Issue a credit note instead.");
     const date = reversalDate(c.row.date);
     reverseDocJournals(c.companyId, `Invoice ${c.row.number}`, c.id, date);
@@ -467,7 +469,7 @@ const HANDLERS: Record<string, Handler> = {
     });
     // Only the part that reduced the balance counts against the invoice; the refund was paid out in cash.
     const credited = round2(num(inv.credited) + applied);
-    run(`UPDATE sales_invoices SET credited=?, status=? WHERE id=?`, credited, settleStatus(inv.total, inv.paid, credited), inv.id);
+    run(`UPDATE sales_invoices SET credited=?, status=? WHERE id=?`, credited, settleStatus(grossOf(inv), inv.paid, credited), inv.id);
     run(`UPDATE credit_notes SET status='Posted', refunded=? WHERE id=?`, refund, c.id);
     return { message: refund > 0 ? `Credit note posted. ${plainAmt(refund)} is refunded to the customer.` : `Credit note posted. ${inv.number} reduced by ${plainAmt(total)}.` };
   },
@@ -478,9 +480,67 @@ const HANDLERS: Record<string, Handler> = {
     reverseDocJournals(c.companyId, `Credit note ${c.row.number}`, c.id, date);
     reverseStockMoves(c.companyId, "credit_notes", c.id, date);
     const credited = Math.max(round2(num(inv.credited) - (num(c.row.total) - num(c.row.refunded))), 0);
-    run(`UPDATE sales_invoices SET credited=?, status=? WHERE id=?`, credited, settleStatus(inv.total, inv.paid, credited), inv.id);
+    run(`UPDATE sales_invoices SET credited=?, status=? WHERE id=?`, credited, settleStatus(grossOf(inv), inv.paid, credited), inv.id);
     setStatus(c.table, c.companyId, c.id, "Cancelled");
     return { message: "Credit note cancelled. Stock and ledger entries were reversed." };
+  },
+
+  // ------------------------------------------------------ Sales debit notes
+  "sales_invoices.debit": (c) => {
+    // Pre-filled with the invoice's items and quantities; the user enters the extra amount per unit.
+    const number = nextNumber(c.companyId, "sales_debit_notes", "SDN");
+    const id = run(
+      `INSERT INTO sales_debit_notes (company_id, number, invoice_id, party_id, date, reason, status, subtotal, discount, tax_amount, total, fbr_status)
+       VALUES (?,?,?,?,?,?,'Draft',0,0,0,0,'Not submitted')`,
+      c.companyId, number, c.id, c.row.party_id, today(), "Price increase / undercharged",
+    ).id;
+    for (const l of c.lines) {
+      run(
+        `INSERT INTO sales_debit_notes_lines (doc_id,item_id,description,qty,rate,tax_percent,amount) VALUES (?,?,?,?,0,?,0)`,
+        id, l.item_id, l.description, l.qty, l.tax_percent ?? 0,
+      );
+    }
+    return { message: "Draft debit note created. Enter the extra amount per unit on each line (remove lines that do not change), then post it.", redirect: `/e/sales_debit_notes/${id}` };
+  },
+  "sales_debit_notes.post": (c) => {
+    requireLines(c);
+    const inv = get<Row>(`SELECT * FROM sales_invoices WHERE id=? AND company_id=?`, c.row.invoice_id, c.companyId);
+    if (!inv || !["Posted", "Partially Paid", "Paid"].includes(inv.status)) throw new Error("The invoice must be posted (and not cancelled or fully credited).");
+    if (String(c.row.date) < String(inv.date)) throw new Error(`The date cannot be before the invoice date (${inv.date}).`);
+    if (num(c.row.total) <= 0) throw new Error("Enter the extra amount on at least one line.");
+    c.lines.forEach((l, i) => {
+      if (num(l.qty) * num(l.rate) <= 0) throw new Error(`Line ${i + 1} has no extra amount. Enter a rate or remove the line.`);
+    });
+    if (c.row.reason === "Others" && !String(c.row.reason_remarks ?? "").trim()) throw new Error("Fill in the reason remarks (needed when the reason is Others).");
+    const onInvoice = new Set(all<Row>(`SELECT item_id FROM sales_invoices_lines WHERE doc_id=? AND item_id IS NOT NULL`, inv.id).map((l) => l.item_id));
+    for (const l of c.lines) {
+      if (l.item_id && !onInvoice.has(l.item_id)) throw new Error(`"${itemById(c.companyId, l.item_id)?.name ?? "Item"}" is not on invoice ${inv.number}.`);
+    }
+    postJournal(c.companyId, {
+      date: c.row.date, memo: `Debit note ${c.row.number} on ${inv.number}`, source: `Debit note ${c.row.number}`, sourceId: c.id,
+      lines: [
+        { code: ACC.ar, debit: num(c.row.total) },
+        { code: ACC.sales, credit: round2(num(c.row.subtotal) - num(c.row.discount)) },
+        { code: ACC.tax, credit: num(c.row.tax_amount) },
+      ],
+    });
+    const debited = round2(num(inv.debited) + num(c.row.total));
+    run(`UPDATE sales_invoices SET debited=?, status=? WHERE id=?`, debited, settleStatus(round2(num(inv.total) + debited), inv.paid, inv.credited), inv.id);
+    setStatus(c.table, c.companyId, c.id, "Posted");
+    return { message: `Debit note posted. ${inv.number} now has ${plainAmt(num(c.row.total))} more to collect.` };
+  },
+  "sales_debit_notes.cancel": (c) => {
+    if (c.row.fbr_status === "Accepted") throw new Error("This debit note was accepted by FBR and cannot be cancelled. Issue a credit note on the invoice instead.");
+    const inv = get<Row>(`SELECT * FROM sales_invoices WHERE id=? AND company_id=?`, c.row.invoice_id, c.companyId);
+    if (!inv) throw new Error("Invoice not found.");
+    const debited = Math.max(round2(num(inv.debited) - num(c.row.total)), 0);
+    if (num(inv.paid) + num(inv.credited) > num(inv.total) + debited + 0.005) {
+      throw new Error("The customer has already paid part of this extra charge. Reverse that payment first.");
+    }
+    reverseDocJournals(c.companyId, `Debit note ${c.row.number}`, c.id, reversalDate(c.row.date));
+    run(`UPDATE sales_invoices SET debited=?, status=? WHERE id=?`, debited, settleStatus(round2(num(inv.total) + debited), inv.paid, inv.credited), inv.id);
+    setStatus(c.table, c.companyId, c.id, "Cancelled");
+    return { message: "Debit note cancelled. Its ledger entries were reversed." };
   },
 
   // ----------------------------------------------------------- POS refunds
@@ -583,7 +643,7 @@ const HANDLERS: Record<string, Handler> = {
       lines: [{ code: ACC.ap, debit: amount }, { code: c.row.method === "Cash" ? ACC.cash : ACC.bank, credit: amount }],
     });
     const paid = round2(num(bill.paid) + amount);
-    run(`UPDATE purchase_bills SET paid=?, status=? WHERE id=?`, paid, settleStatus(bill.total, paid, bill.credited), bill.id);
+    run(`UPDATE purchase_bills SET paid=?, status=? WHERE id=?`, paid, settleStatus(grossOf(bill), paid, bill.credited), bill.id);
     setStatus(c.table, c.companyId, c.id, "Posted");
     return { message: "Payment posted." };
   },
@@ -592,7 +652,7 @@ const HANDLERS: Record<string, Handler> = {
     if (!bill) throw new Error("Bill not found.");
     reverseDocJournals(c.companyId, `Payment ${c.row.number}`, c.id, reversalDate(c.row.date));
     const paid = Math.max(round2(num(bill.paid) - num(c.row.amount)), 0);
-    run(`UPDATE purchase_bills SET paid=?, status=? WHERE id=?`, paid, settleStatus(bill.total, paid, bill.credited), bill.id);
+    run(`UPDATE purchase_bills SET paid=?, status=? WHERE id=?`, paid, settleStatus(grossOf(bill), paid, bill.credited), bill.id);
     setStatus(c.table, c.companyId, c.id, "Reversed");
     return { message: `Payment reversed. ${bill.number} is open again for ${plainAmt(openBalance({ ...bill, paid }))}.` };
   },
@@ -641,7 +701,7 @@ const HANDLERS: Record<string, Handler> = {
       ],
     });
     const credited = round2(num(bill.credited) + applied);
-    run(`UPDATE purchase_bills SET credited=?, status=? WHERE id=?`, credited, settleStatus(bill.total, bill.paid, credited), bill.id);
+    run(`UPDATE purchase_bills SET credited=?, status=? WHERE id=?`, credited, settleStatus(grossOf(bill), bill.paid, credited), bill.id);
     run(`UPDATE purchase_returns SET status='Posted', refunded=? WHERE id=?`, refund, c.id);
     return { message: refund > 0 ? `Purchase return posted. The vendor owes us a refund of ${plainAmt(refund)}.` : `Purchase return posted. ${bill.number} reduced by ${plainAmt(total)}.` };
   },
@@ -652,7 +712,7 @@ const HANDLERS: Record<string, Handler> = {
     reverseStockMoves(c.companyId, "purchase_returns", c.id, date);
     reverseDocJournals(c.companyId, `Purchase return ${c.row.number}`, c.id, date);
     const credited = Math.max(round2(num(bill.credited) - (num(c.row.total) - num(c.row.refunded))), 0);
-    run(`UPDATE purchase_bills SET credited=?, status=? WHERE id=?`, credited, settleStatus(bill.total, bill.paid, credited), bill.id);
+    run(`UPDATE purchase_bills SET credited=?, status=? WHERE id=?`, credited, settleStatus(grossOf(bill), bill.paid, credited), bill.id);
     setStatus(c.table, c.companyId, c.id, "Cancelled");
     return { message: "Purchase return cancelled. Stock and ledger entries were reversed." };
   },

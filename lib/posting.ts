@@ -1,7 +1,7 @@
 // Business logic that connects the modules: stock movements, ledger
 // journals, status changes and document conversions.
 import { all, get, run, tx, nextNumber } from "./db";
-import { entityOrThrow, getRow, num } from "./crud";
+import { entityOrThrow, getRow, num, SALES_TAX_DOCS } from "./crud";
 import { tableOf, actionApplies } from "./schema";
 import { computeTrade, type TradeLineInput } from "./trade";
 import { today } from "./format";
@@ -12,7 +12,7 @@ const plainAmt = (n: number) => round2(n).toLocaleString("en-US", { minimumFract
 // ---------------------------------------------------------------- accounts
 const ACC = {
   cash: "1000", bank: "1010", ar: "1100", inventory: "1200", fixed: "1500", accdep: "1590",
-  ap: "2000", tax: "2100", salaries: "2200", deductions: "2210", reval: "3200",
+  ap: "2000", tax: "2100", fed: "2110", salaries: "2200", deductions: "2210", reval: "3200",
   sales: "4000", salesReturns: "4100", gain: "4900", cogs: "5000", prodcost: "5200",
   salariesExp: "6000", depExp: "6100", generalExp: "6200", loss: "6900",
 } as const;
@@ -20,7 +20,7 @@ const ACC = {
 const ACC_NAMES: Record<string, [string, string]> = {
   "1000": ["Cash in Hand", "Asset"], "1010": ["Bank Account", "Asset"], "1100": ["Accounts Receivable", "Asset"],
   "1200": ["Inventory", "Asset"], "1500": ["Fixed Assets", "Asset"], "1590": ["Accumulated Depreciation", "Asset"],
-  "2000": ["Accounts Payable", "Liability"], "2100": ["Sales Tax (Payable)", "Liability"],
+  "2000": ["Accounts Payable", "Liability"], "2100": ["Sales Tax (Payable)", "Liability"], "2110": ["FED Payable", "Liability"],
   "2200": ["Salaries Payable", "Liability"], "2210": ["Payroll Deductions Payable", "Liability"],
   "3200": ["Revaluation Surplus", "Equity"], "4000": ["Sales Revenue", "Income"], "4100": ["Sales Returns & Allowances", "Income"],
   "4900": ["Gain on Asset Disposal", "Income"],
@@ -103,6 +103,9 @@ export function stockOut(companyId: number, p: { item: Row; warehouseId: number;
   return round2(cost * p.qty);
 }
 
+/** Sales tax plus further tax and extra tax (all owed to FBR as sales tax). */
+const salesTaxTotal = (row: Row) => round2(num(row.tax_amount) + num(row.further_tax) + num(row.extra_tax));
+
 const itemById = (companyId: number, id: number) => get<Row>(`SELECT * FROM items WHERE id=? AND company_id=?`, id, companyId);
 
 // ------------------------------------------------------- generic doc helpers
@@ -116,19 +119,33 @@ function createLinked(companyId: number, fromKey: string, toKey: string, fromId:
   const src = getRow(companyId, from, fromId)!;
   const number = nextNumber(companyId, to.key, to.numbered!);
   const cols = ["company_id", "number", "status", "party_id", "date", "due_date", "warehouse_id", "subtotal", "discount", "tax_amount", "total", "notes", "ref_doc"];
-  const vals = [
+  const vals: unknown[] = [
     companyId, number, "Draft", src.row.party_id, today(), src.row.due_date ?? null,
     src.row.warehouse_id ?? extra.warehouse_id ?? null, src.row.subtotal, src.row.discount,
     src.row.tax_amount, src.row.total, src.row.notes, src.row.number,
   ];
+  // Sales documents also carry further tax, FED and extra tax.
+  const salesTaxes = SALES_TAX_DOCS.includes(to.key) && SALES_TAX_DOCS.includes(from.key);
+  if (salesTaxes) {
+    cols.push("further_tax", "fed_amount", "extra_tax");
+    vals.push(num(src.row.further_tax), num(src.row.fed_amount), num(src.row.extra_tax));
+  }
+  if (to.key === "sales_invoices") { cols.push("fbr_status"); vals.push("Not submitted"); }
   const newId = run(
     `INSERT INTO "${tableOf(to)}" (${cols.join(",")}) VALUES (${cols.map(() => "?").join(",")})`, ...vals,
   ).id;
   for (const l of src.lines) {
-    run(
-      `INSERT INTO "${tableOf(to)}_lines" (doc_id,item_id,description,qty,rate,tax_percent,amount) VALUES (?,?,?,?,?,?,?)`,
-      newId, l.item_id, l.description, l.qty, l.rate, l.tax_percent ?? 0, l.amount,
-    );
+    if (salesTaxes) {
+      run(
+        `INSERT INTO "${tableOf(to)}_lines" (doc_id,item_id,description,qty,rate,tax_percent,fed_percent,extra_percent,further_percent,amount) VALUES (?,?,?,?,?,?,?,?,?,?)`,
+        newId, l.item_id, l.description, l.qty, l.rate, l.tax_percent ?? 0, num(l.fed_percent), num(l.extra_percent), num(l.further_percent), l.amount,
+      );
+    } else {
+      run(
+        `INSERT INTO "${tableOf(to)}_lines" (doc_id,item_id,description,qty,rate,tax_percent,amount) VALUES (?,?,?,?,?,?,?)`,
+        newId, l.item_id, l.description, l.qty, l.rate, l.tax_percent ?? 0, l.amount,
+      );
+    }
   }
   return newId;
 }
@@ -272,11 +289,20 @@ function createReturnDoc(companyId: number, k: ReturnKind, src: { row: Row; line
        VALUES (?,?,?,?,?,?,?,?,?,'Draft',?,?,?,?,0)`,
       companyId, number, src.row.id, src.row.party_id, today(), "Goods returned", "Yes", wh, "Bank", t.subtotal, t.discount, t.tax, t.total,
     ).id;
+  const salesTaxes = k.key === "credit_notes";
+  if (salesTaxes) run(`UPDATE credit_notes SET further_tax=?, fed_amount=?, extra_tax=? WHERE id=?`, t.further, t.fed, t.extra, id);
   lines.forEach((l, i) => {
-    run(
-      `INSERT INTO "${k.key}_lines" (doc_id,item_id,description,qty,rate,tax_percent,amount) VALUES (?,?,?,?,?,?,?)`,
-      id, l.item_id, l.description, l.qty, l.rate, l.tax_percent ?? 0, t.lines[i].amount,
-    );
+    if (salesTaxes) {
+      run(
+        `INSERT INTO credit_notes_lines (doc_id,item_id,description,qty,rate,tax_percent,fed_percent,extra_percent,further_percent,amount) VALUES (?,?,?,?,?,?,?,?,?,?)`,
+        id, l.item_id, l.description, l.qty, l.rate, l.tax_percent ?? 0, num(l.fed_percent), num(l.extra_percent), num(l.further_percent), t.lines[i].amount,
+      );
+    } else {
+      run(
+        `INSERT INTO "${k.key}_lines" (doc_id,item_id,description,qty,rate,tax_percent,amount) VALUES (?,?,?,?,?,?,?)`,
+        id, l.item_id, l.description, l.qty, l.rate, l.tax_percent ?? 0, t.lines[i].amount,
+      );
+    }
   });
   return id;
 }
@@ -392,7 +418,8 @@ const HANDLERS: Record<string, Handler> = {
       lines: [
         { code: ACC.ar, debit: num(c.row.total) },
         { code: ACC.sales, credit: net },
-        { code: ACC.tax, credit: num(c.row.tax_amount) },
+        { code: ACC.tax, credit: salesTaxTotal(c.row) },
+        { code: ACC.fed, credit: num(c.row.fed_amount), memo: "FED" },
         { code: ACC.cogs, debit: cogs },
         { code: ACC.inventory, credit: cogs },
       ],
@@ -460,7 +487,8 @@ const HANDLERS: Record<string, Handler> = {
       date: c.row.date, memo: `Credit note ${c.row.number} on ${inv.number}`, source: `Credit note ${c.row.number}`, sourceId: c.id,
       lines: [
         { code: ACC.salesReturns, debit: round2(num(c.row.subtotal) - num(c.row.discount)) },
-        { code: ACC.tax, debit: num(c.row.tax_amount) },
+        { code: ACC.tax, debit: salesTaxTotal(c.row) },
+        { code: ACC.fed, debit: num(c.row.fed_amount), memo: "FED" },
         { code: ACC.ar, credit: applied },
         { code: c.row.refund_from === "Cash" ? ACC.cash : ACC.bank, credit: refund, memo: refund > 0 ? "Refund to customer" : undefined },
         { code: ACC.inventory, debit: costBack },
@@ -496,8 +524,8 @@ const HANDLERS: Record<string, Handler> = {
     ).id;
     for (const l of c.lines) {
       run(
-        `INSERT INTO sales_debit_notes_lines (doc_id,item_id,description,qty,rate,tax_percent,amount) VALUES (?,?,?,?,0,?,0)`,
-        id, l.item_id, l.description, l.qty, l.tax_percent ?? 0,
+        `INSERT INTO sales_debit_notes_lines (doc_id,item_id,description,qty,rate,tax_percent,fed_percent,extra_percent,further_percent,amount) VALUES (?,?,?,?,0,?,?,?,?,0)`,
+        id, l.item_id, l.description, l.qty, l.tax_percent ?? 0, num(l.fed_percent), num(l.extra_percent), num(l.further_percent),
       );
     }
     return { message: "Draft debit note created. Enter the extra amount per unit on each line (remove lines that do not change), then post it.", redirect: `/e/sales_debit_notes/${id}` };
@@ -521,7 +549,8 @@ const HANDLERS: Record<string, Handler> = {
       lines: [
         { code: ACC.ar, debit: num(c.row.total) },
         { code: ACC.sales, credit: round2(num(c.row.subtotal) - num(c.row.discount)) },
-        { code: ACC.tax, credit: num(c.row.tax_amount) },
+        { code: ACC.tax, credit: salesTaxTotal(c.row) },
+        { code: ACC.fed, credit: num(c.row.fed_amount), memo: "FED" },
       ],
     });
     const debited = round2(num(inv.debited) + num(c.row.total));

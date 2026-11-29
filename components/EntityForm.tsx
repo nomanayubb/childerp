@@ -3,11 +3,16 @@
 import { useActionState, useMemo, useState } from "react";
 import { saveEntity, type FormState } from "@/lib/actions";
 import type { Entity, Field } from "@/lib/schema";
-import { computeTrade } from "@/lib/trade";
+import { computeTrade, furtherPercentFor } from "@/lib/trade";
 
 type Opt = { id: number; label: string };
 type Row = Record<string, any>;
-export interface ItemPrice { name: string; sale_price: number; avg_cost: number; tax_percent: number }
+export interface ItemPrice {
+  name: string; sale_price: number; avg_cost: number; tax_percent: number;
+  fed_percent?: number; extra_percent?: number; no_further?: boolean;
+}
+/** Sales documents: the company's further-tax rate and which customers are unregistered. */
+export interface SalesTaxInfo { furtherRate: number; unregistered: number[] }
 
 interface Props {
   entity: Entity;
@@ -20,6 +25,7 @@ interface Props {
   preset: Record<string, string>;
   today: string;
   discountRate?: number | null; // returns/refunds: original discount ÷ original subtotal
+  salesTax?: SalesTaxInfo | null;
 }
 
 const money = (n: number) => n.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
@@ -33,7 +39,7 @@ function initialValue(f: Field, row: Row | null, state: FormState, preset: Recor
   return f.default ?? "";
 }
 
-export default function EntityForm({ entity, row, lines, options, itemPrices, priceKey, locked, preset, today, discountRate }: Props) {
+export default function EntityForm({ entity, row, lines, options, itemPrices, priceKey, locked, preset, today, discountRate, salesTax }: Props) {
   const [state, action, pending] = useActionState(saveEntity, {} as FormState);
   const lineFields = entity.lines ?? [];
   const editableLines = !!entity.lines && !entity.linesReadonly;
@@ -45,6 +51,7 @@ export default function EntityForm({ entity, row, lines, options, itemPrices, pr
     return entity.key === "journal_entries" ? [blank(), blank()] : [blank()];
   });
   const [discount, setDiscount] = useState(toNum(row?.discount));
+  const [partyId, setPartyId] = useState<number>(toNum(state.values?.party_id ?? row?.party_id ?? preset.party_id));
 
   const setCell = (i: number, name: string, value: string) =>
     setRows((rs) => rs.map((r, idx) => (idx === i ? { ...r, [name]: value } : r)));
@@ -57,6 +64,8 @@ export default function EntityForm({ entity, row, lines, options, itemPrices, pr
       if (p && "rate" in r) {
         next.rate = p[priceKey];
         if ("tax_percent" in r) next.tax_percent = p.tax_percent;
+        if ("fed_percent" in r) next.fed_percent = p.fed_percent ?? 0;
+        if ("extra_percent" in r) next.extra_percent = p.extra_percent ?? 0;
         if ("description" in r && !r.description) next.description = p.name;
       }
       return next;
@@ -66,7 +75,12 @@ export default function EntityForm({ entity, row, lines, options, itemPrices, pr
   // Returns/refunds share the original discount pro rata (the server does the same on save).
   const gross = rows.reduce((s, r) => s + Math.max(lineAmount(r), 0), 0);
   const effDiscount = discountRate != null ? Math.round(gross * discountRate * 100) / 100 : discount;
-  const trade = entity.trade ? computeTrade(rows as any, effDiscount) : null;
+  // Sales documents: further tax applies to taxable lines for unregistered buyers (the server re-checks on save).
+  const unregistered = !!salesTax && salesTax.unregistered.includes(partyId);
+  const taxedRows = salesTax
+    ? rows.map((r) => ({ ...r, further_percent: furtherPercentFor(salesTax.furtherRate, unregistered, r, !!itemPrices[Number(r.item_id)]?.no_further) }))
+    : rows;
+  const trade = entity.trade ? computeTrade(taxedRows as any, effDiscount) : null;
   const debit = rows.reduce((s, r) => s + toNum(r.debit), 0);
   const credit = rows.reduce((s, r) => s + toNum(r.credit), 0);
 
@@ -97,7 +111,8 @@ export default function EntityForm({ entity, row, lines, options, itemPrices, pr
                   {f.options!.map((o) => <option key={o}>{o}</option>)}
                 </select>
               ) : f.type === "ref" ? (
-                <select {...common} defaultValue={val as string}>
+                <select {...common} defaultValue={val as string}
+                  onChange={f.name === "party_id" ? (e) => setPartyId(toNum(e.target.value)) : undefined}>
                   <option value="">— select —</option>
                   {(options[`h:${f.name}`] ?? []).map((o) => <option key={o.id} value={o.id}>{o.label}</option>)}
                 </select>
@@ -139,6 +154,7 @@ export default function EntityForm({ entity, row, lines, options, itemPrices, pr
                           <span className="block text-right">
                             {f.type === "ref" ? (options[`l:${f.name}`]?.find((o) => o.id === Number(r[f.name]))?.label ?? "")
                               : f.name === "amount" && entity.trade ? money(lineAmount(r))
+                              : f.name === "further_percent" ? String(taxedRows[i]?.further_percent ?? 0)
                               : typeof r[f.name] === "number" ? money(r[f.name]) : r[f.name]}
                           </span>
                         ) : f.type === "ref" ? (
@@ -171,7 +187,10 @@ export default function EntityForm({ entity, row, lines, options, itemPrices, pr
             <dl className="ml-auto mt-4 w-full max-w-xs space-y-1 text-sm">
               <div className="flex justify-between"><dt>Subtotal</dt><dd>{money(trade.subtotal)}</dd></div>
               <div className="flex justify-between"><dt>Discount</dt><dd>− {money(trade.discount)}</dd></div>
-              <div className="flex justify-between"><dt>Tax (per line)</dt><dd>{money(trade.tax)}</dd></div>
+              <div className="flex justify-between"><dt>{salesTax ? "Sales tax" : "Tax (per line)"}</dt><dd>{money(trade.tax)}</dd></div>
+              {trade.further > 0 && <div className="flex justify-between"><dt>Further tax (unregistered buyer)</dt><dd>{money(trade.further)}</dd></div>}
+              {trade.fed > 0 && <div className="flex justify-between"><dt>FED</dt><dd>{money(trade.fed)}</dd></div>}
+              {trade.extra > 0 && <div className="flex justify-between"><dt>Extra tax</dt><dd>{money(trade.extra)}</dd></div>}
               <div className="flex justify-between border-t pt-1 text-base font-semibold"><dt>Total</dt><dd>{money(trade.total)}</dd></div>
             </dl>
           )}

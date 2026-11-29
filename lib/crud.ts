@@ -1,6 +1,6 @@
 import { all, get, run, tx, nextNumber } from "./db";
 import { entityMap, tableOf, type Entity, type Field } from "./schema";
-import { computeTrade } from "./trade";
+import { computeTrade, furtherPercentFor } from "./trade";
 
 type Row = Record<string, any>;
 const round2 = (n: number) => Math.round((n + Number.EPSILON) * 100) / 100;
@@ -196,8 +196,29 @@ function applyReturnTerms(companyId: number, e: Entity, v: Row, lines: Row[]) {
   v.discount = num(src.subtotal) > 0 ? round2((num(src.discount) * gross) / num(src.subtotal)) : 0;
 }
 
+/** Sales documents that carry further tax, FED and extra tax. */
+export const SALES_TAX_DOCS = ["quotations", "sales_orders", "sales_invoices", "sales_debit_notes", "credit_notes"];
+
+/** Decides further tax per line (buyer registration + company rate + item exemption); cleans FED / extra tax rates. */
+function applySalesTaxes(companyId: number, v: Row, lines: Row[], existing: Row | null) {
+  const invoiceId = v.invoice_id ?? existing?.invoice_id;
+  const partyId = invoiceId
+    ? get<Row>(`SELECT party_id FROM sales_invoices WHERE id=? AND company_id=?`, invoiceId, companyId)?.party_id
+    : v.party_id ?? existing?.party_id;
+  const buyer = partyId ? get<Row>(`SELECT registration_type FROM customers WHERE id=? AND company_id=?`, partyId, companyId) : null;
+  const rate = num(get<Row>(`SELECT further_tax_percent FROM companies WHERE id=?`, companyId)?.further_tax_percent);
+  const unregistered = buyer?.registration_type === "Unregistered";
+  for (const l of lines) {
+    l.fed_percent = Math.max(num(l.fed_percent), 0);
+    l.extra_percent = Math.max(num(l.extra_percent), 0);
+    const item = l.item_id ? get<Row>(`SELECT no_further_tax FROM items WHERE id=? AND company_id=?`, l.item_id, companyId) : null;
+    l.further_percent = furtherPercentFor(rate, unregistered, l, !!num(item?.no_further_tax));
+  }
+}
+
 function applyComputed(companyId: number, e: Entity, v: Row, lines: Row[], existing: Row | null) {
   if (RETURN_SOURCES[e.key]) applyReturnTerms(companyId, e, v, lines);
+  if (SALES_TAX_DOCS.includes(e.key)) applySalesTaxes(companyId, v, lines, existing);
   if (e.trade) {
     for (const l of lines) {
       if (num(l.qty) < 0 || num(l.rate) < 0) throw new Error("Quantity and rate cannot be negative.");
@@ -209,6 +230,11 @@ function applyComputed(companyId: number, e: Entity, v: Row, lines: Row[], exist
     v.subtotal = t.subtotal;
     v.tax_amount = t.tax;
     v.total = t.total;
+    if (SALES_TAX_DOCS.includes(e.key)) {
+      v.further_tax = t.further;
+      v.fed_amount = t.fed;
+      v.extra_tax = t.extra;
+    }
   }
   switch (e.key) {
     case "boq_items":

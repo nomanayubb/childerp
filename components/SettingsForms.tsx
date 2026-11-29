@@ -7,7 +7,7 @@ import { LEVELS, LEVEL_LABELS, PERM_MODULES, type Level, type Perms } from "@/li
 
 const init: FormState = {};
 
-export function CompanyForm({ company, canEdit }: { company: { name: string; ntn: string | null; address: string | null; phone: string | null; currency: string }; canEdit: boolean }) {
+export function CompanyForm({ company, canEdit }: { company: { name: string; ntn: string | null; address: string | null; phone: string | null; currency: string; further_tax_percent: number }; canEdit: boolean }) {
   const [state, action, pending] = useActionState(saveCompany, init);
   const f = (name: keyof typeof company) => ({ name, defaultValue: company[name] ?? "", disabled: !canEdit, className: "input" });
   return (
@@ -17,6 +17,11 @@ export function CompanyForm({ company, canEdit }: { company: { name: string; ntn
       <div><label className="label" htmlFor="c_phone">Phone</label><input id="c_phone" {...f("phone")} /></div>
       <div><label className="label" htmlFor="c_cur">Currency code</label><input id="c_cur" maxLength={5} {...f("currency")} /></div>
       <div className="sm:col-span-2"><label className="label" htmlFor="c_addr">Address</label><textarea id="c_addr" rows={2} {...f("address")} /></div>
+      <div>
+        <label className="label" htmlFor="c_ft">Further tax % (unregistered buyers)</label>
+        <input id="c_ft" type="number" step="any" min={0} max={100} {...f("further_tax_percent")} />
+        <p className="mt-1 text-xs text-slate-500">Added to taxable sale lines when the customer is Unregistered. Enter the rate in force under the Sales Tax Act (check with your tax advisor); 0 turns it off.</p>
+      </div>
       {state.error && <p role="alert" className="text-sm text-red-700 sm:col-span-2">{state.error}</p>}
       {canEdit && <div className="sm:col-span-2"><button className="btn btn-primary" disabled={pending}>{pending ? "Saving…" : "Save company"}</button></div>}
     </form>

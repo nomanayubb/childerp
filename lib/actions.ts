@@ -217,15 +217,18 @@ export async function saveCompany(_prev: FormState, fd: FormData): Promise<FormS
   const s = await requireAdmin();
   const name = String(fd.get("name") ?? "").trim();
   if (!name) return { error: "Company name is required." };
-  const before = get<any>(`SELECT name, ntn, address, phone, currency FROM companies WHERE id=?`, s.companyId);
+  const further = Number(fd.get("further_tax_percent") ?? 0);
+  if (!Number.isFinite(further) || further < 0 || further > 100) return { error: "Further tax % must be between 0 and 100." };
+  const before = get<any>(`SELECT name, ntn, address, phone, currency, further_tax_percent FROM companies WHERE id=?`, s.companyId);
   const after = {
     name, ntn: String(fd.get("ntn") ?? ""), address: String(fd.get("address") ?? ""), phone: String(fd.get("phone") ?? ""),
-    currency: String(fd.get("currency") ?? "PKR").trim().toUpperCase().slice(0, 5) || "PKR",
+    currency: String(fd.get("currency") ?? "PKR").trim().toUpperCase().slice(0, 5) || "PKR", further_tax_percent: further,
   };
-  run(`UPDATE companies SET name=?, ntn=?, address=?, phone=?, currency=? WHERE id=?`, after.name, after.ntn, after.address, after.phone, after.currency, s.companyId);
+  run(`UPDATE companies SET name=?, ntn=?, address=?, phone=?, currency=?, further_tax_percent=? WHERE id=?`,
+    after.name, after.ntn, after.address, after.phone, after.currency, after.further_tax_percent, s.companyId);
   audit({
     companyId: s.companyId, user: who(s), kind: "settings", summary: "Company profile changed",
-    details: changes(before, after, { name: "Company name", ntn: "NTN", address: "Address", phone: "Phone", currency: "Currency" }),
+    details: changes(before, after, { name: "Company name", ntn: "NTN", address: "Address", phone: "Phone", currency: "Currency", further_tax_percent: "Further tax %" }),
   });
   revalidatePath("/", "layout");
   return {};

@@ -8,13 +8,24 @@ const num = (v: unknown) => {
   return Number.isFinite(n) ? n : 0;
 };
 
-export interface TradeLineInput { qty: unknown; rate: unknown; tax_percent: unknown }
-export interface TradeLineResult { amount: number; discount: number; net: number; tax: number }
-export interface TradeTotals { subtotal: number; discount: number; tax: number; total: number; lines: TradeLineResult[] }
+export interface TradeLineInput {
+  qty: unknown; rate: unknown; tax_percent: unknown;
+  fed_percent?: unknown;      // Federal Excise Duty, % of the line's value
+  extra_percent?: unknown;    // extra tax (specific goods), % of the line's value
+  further_percent?: unknown;  // further tax on supplies to unregistered buyers, % of value
+}
+export interface TradeLineResult { amount: number; discount: number; net: number; tax: number; fed: number; extra: number; further: number }
+export interface TradeTotals {
+  subtotal: number; discount: number; tax: number; fed: number; extra: number; further: number; total: number;
+  lines: TradeLineResult[];
+}
+
+const pct = (base: number, rate: unknown) => round2((base * Math.max(num(rate), 0)) / 100);
 
 /**
  * Header discount is spread across lines in proportion to line value (the last
- * line takes the rounding remainder). Tax is charged per line on the discounted value.
+ * line takes the rounding remainder). Sales tax, FED, extra tax and further tax
+ * are each charged per line on the discounted value.
  */
 export function computeTrade(lines: TradeLineInput[], discountInput: unknown): TradeTotals {
   const amounts = lines.map((l) => round2(num(l.qty) * num(l.rate)));
@@ -27,9 +38,20 @@ export function computeTrade(lines: TradeLineInput[], discountInput: unknown): T
       : 0;
     allocated = round2(allocated + share);
     const net = round2(amounts[i] - share);
-    const tax = round2((net * Math.max(num(l.tax_percent), 0)) / 100);
-    return { amount: amounts[i], discount: share, net, tax };
+    return {
+      amount: amounts[i], discount: share, net,
+      tax: pct(net, l.tax_percent), fed: pct(net, l.fed_percent), extra: pct(net, l.extra_percent), further: pct(net, l.further_percent),
+    };
   });
-  const tax = round2(out.reduce((s, l) => s + l.tax, 0));
-  return { subtotal, discount, tax, total: round2(subtotal - discount + tax), lines: out };
+  const sum = (k: "tax" | "fed" | "extra" | "further") => round2(out.reduce((s, l) => s + l[k], 0));
+  const tax = sum("tax"), fed = sum("fed"), extra = sum("extra"), further = sum("further");
+  return { subtotal, discount, tax, fed, extra, further, total: round2(subtotal - discount + tax + fed + extra + further), lines: out };
+}
+
+/**
+ * Further tax (Sales Tax Act s.3(1A)) applies to taxable supplies made to
+ * unregistered buyers, at the rate the company sets, unless the item is marked exempt.
+ */
+export function furtherPercentFor(rate: unknown, buyerUnregistered: boolean, line: { tax_percent?: unknown }, itemExempt: boolean): number {
+  return buyerUnregistered && num(rate) > 0 && num(line.tax_percent) > 0 && !itemExempt ? num(rate) : 0;
 }

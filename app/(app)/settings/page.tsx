@@ -12,7 +12,7 @@ function accessSummary(p: Perms): string {
 
 export default async function SettingsPage() {
   const s = await requireSession();
-  const company = get<any>(`SELECT name, ntn, address, phone, currency FROM companies WHERE id=?`, s.companyId)!;
+  const company = get<any>(`SELECT name, ntn, address, phone, currency, further_tax_percent FROM companies WHERE id=?`, s.companyId)!;
   const users = listUsers(s.companyId);
   const admin = s.role === "admin";
   const fbr = fbrSettings(s.companyId);

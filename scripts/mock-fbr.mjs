@@ -34,7 +34,9 @@ function validate(p, sandbox) {
       const expect = Math.round(Number(it.valueSalesExcludingST) * rate) / 100;
       if (Math.abs(expect - Number(it.salesTaxApplicable)) > 0.011) e.push(["0300", "The calculated percentage sales tax does not match."]);
     }
-    if (Math.abs(Number(it.valueSalesExcludingST) + Number(it.salesTaxApplicable) - Number(it.totalValues)) > 0.011) e.push(["0401", "Total value does not equal value + tax."]);
+    const allTax = Number(it.salesTaxApplicable) + Number(it.furtherTax || 0) + Number(it.extraTax || 0) + Number(it.fedPayable || 0);
+    if (Math.abs(Number(it.valueSalesExcludingST) + allTax - Number(it.totalValues)) > 0.011) e.push(["0401", "Total value does not equal value + taxes."]);
+    if (p.buyerRegistrationType === "Registered" && Number(it.furtherTax || 0) > 0) e.push(["0402", "Further tax is only for unregistered buyers."]);
     if (!it.uoM) e.push(["0099", "Provide UoM"]);
     return { itemSNo: String(i + 1), e };
   });

@@ -91,7 +91,10 @@ export default async function PrintDoc({ params }: { params: Promise<{ entity: s
       <dl className="ml-auto mt-4 w-64 space-y-1 text-sm">
         <div className="flex justify-between"><dt>Subtotal</dt><dd>{plain(row.subtotal)}</dd></div>
         {Number(row.discount) > 0 && <div className="flex justify-between"><dt>Discount</dt><dd>− {plain(row.discount)}</dd></div>}
-        <div className="flex justify-between"><dt>Tax</dt><dd>{plain(row.tax_amount)}</dd></div>
+        <div className="flex justify-between"><dt>{Number(row.further_tax) > 0 || Number(row.fed_amount) > 0 || Number(row.extra_tax) > 0 ? "Sales tax" : "Tax"}</dt><dd>{plain(row.tax_amount)}</dd></div>
+        {Number(row.further_tax) > 0 && <div className="flex justify-between"><dt>Further tax</dt><dd>{plain(row.further_tax)}</dd></div>}
+        {Number(row.fed_amount) > 0 && <div className="flex justify-between"><dt>FED</dt><dd>{plain(row.fed_amount)}</dd></div>}
+        {Number(row.extra_tax) > 0 && <div className="flex justify-between"><dt>Extra tax</dt><dd>{plain(row.extra_tax)}</dd></div>}
         <div className="flex justify-between border-t pt-1 text-base font-bold"><dt>Total ({company.currency})</dt><dd>{plain(row.total)}</dd></div>
       </dl>
 

@@ -84,6 +84,31 @@ const tradeTotals = (): Field[] => [
   m("total", "Total", { readonly: true, list: true }),
 ];
 
+// Sales documents also carry further tax, FED and extra tax (see lib/trade.ts).
+const salesTotals = (returnDoc = false): Field[] => [
+  m("subtotal", "Subtotal", { readonly: true }),
+  returnDoc
+    ? m("discount", "Share of original discount", { readonly: true, default: 0, help: "Worked out automatically from the original document's discount." })
+    : m("discount", "Discount", { default: 0 }),
+  m("tax_amount", "Sales tax", { readonly: true }),
+  m("further_tax", "Further tax", { readonly: true, default: 0, help: "Added automatically on taxable lines when the customer is unregistered (rate in Settings)." }),
+  m("fed_amount", "FED", { readonly: true, default: 0 }),
+  m("extra_tax", "Extra tax", { readonly: true, default: 0 }),
+  m("total", "Total", { readonly: true, list: true }),
+];
+
+const salesLines = (): Field[] => [
+  r("item_id", "Item", "items"),
+  t("description", "Description"),
+  n("qty", "Qty", { default: 1 }),
+  m("rate", "Rate", { default: 0 }),
+  n("tax_percent", "Tax %", { default: 0 }),
+  n("fed_percent", "FED %", { default: 0 }),
+  n("extra_percent", "Extra tax %", { default: 0 }),
+  n("further_percent", "Further tax %", { readonly: true, default: 0 }),
+  m("amount", "Amount", { readonly: true }),
+];
+
 // Returns/refunds: the discount is the original document's discount, shared pro rata (set by the server).
 const returnTotals = (): Field[] => [
   m("subtotal", "Subtotal", { readonly: true }),
@@ -196,6 +221,9 @@ export const ENTITIES: Entity[] = [
       m("avg_cost", "Average cost", { default: 0, readonly: true, list: true }),
       n("reorder_level", "Reorder level", { default: 0 }),
       n("tax_percent", "Sales tax %", { default: 18, help: "Default rate filled in when this item is added to a document." }),
+      n("fed_percent", "FED %", { default: 0, help: "Federal Excise Duty on this item, if any (filled in on sales lines)." }),
+      n("extra_tax_percent", "Extra tax %", { default: 0, help: "Extra tax under the Sales Tax Act for specified goods, if any." }),
+      b("no_further_tax", "Exempt from further tax", { help: "Tick if further tax does not apply to this item even for unregistered buyers." }),
       t("hs_code", "HS code (FBR)", { help: "Format 0000.0000, e.g. 0101.2100. Required for FBR invoices." }),
       t("fbr_uom", "FBR unit of measure", { default: "Numbers, pieces, units", help: "Must match FBR's list for the HS code exactly (e.g. KG, Square Metre)." }),
       s("fbr_sale_type", "FBR sale type", FBR_SALE_TYPES),
@@ -254,10 +282,10 @@ export const ENTITIES: Entity[] = [
       d("date", "Date", { required: true, list: true }),
       d("due_date", "Valid until"),
       status(["Draft", "Sent", "Accepted", "Rejected", "Converted"]),
-      ...tradeTotals(),
+      ...salesTotals(),
       ta("notes", "Notes"),
     ],
-    lines: tradeLines(),
+    lines: salesLines(),
     actions: [
       { key: "send", label: "Mark as sent", from: ["Draft"], level: "edit" },
       { key: "convert", label: "Convert to sales order", from: ["Draft", "Sent", "Accepted"], style: "primary", level: "edit" },
@@ -275,10 +303,10 @@ export const ENTITIES: Entity[] = [
       d("due_date", "Delivery date"),
       r("warehouse_id", "Warehouse", "warehouses", { refWhere: "1=1" }),
       status(["Draft", "Confirmed", "Invoiced", "Cancelled"]),
-      ...tradeTotals(),
+      ...salesTotals(),
       ta("notes", "Notes"),
     ],
-    lines: tradeLines(),
+    lines: salesLines(),
     actions: [
       { key: "confirm", label: "Confirm order", from: ["Draft"], level: "edit" },
       { key: "convert", label: "Create invoice", from: ["Draft", "Confirmed"], style: "primary", level: "edit" },
@@ -296,7 +324,7 @@ export const ENTITIES: Entity[] = [
       d("due_date", "Due date", { list: true }),
       r("warehouse_id", "Deliver from", "warehouses", { refWhere: "1=1", help: "Stock is issued from this warehouse when posted" }),
       status(["Draft", "Posted", "Partially Paid", "Paid", "Credited", "Cancelled"]),
-      ...tradeTotals(),
+      ...salesTotals(),
       m("paid", "Received", { readonly: true, default: 0, list: true }),
       m("credited", "Credit notes", { readonly: true, default: 0 }),
       m("debited", "Debit notes", { readonly: true, default: 0 }),
@@ -307,7 +335,7 @@ export const ENTITIES: Entity[] = [
       s("fbr_scenario", "Sandbox scenario", ["", ...FBR_SCENARIOS], { help: "Sandbox only. Blank uses the default scenario from Settings." }),
       ta("notes", "Notes"),
     ],
-    lines: tradeLines(),
+    lines: salesLines(),
     panel: "fbr",
     actions: [
       { key: "post", label: "Post invoice", from: ["Draft"], style: "primary", confirm: "Post this invoice? Stock and ledger entries will be created." },
@@ -328,7 +356,7 @@ export const ENTITIES: Entity[] = [
       s("reason", "Reason", ["Price increase / undercharged", "Additional charges", "Quantity under-invoiced", "Tax rate correction", "Others"], { list: true, help: "Required by FBR. Choose Others and fill in the remarks if none fits." }),
       t("reason_remarks", "Reason remarks", { help: "Required by FBR when the reason is Others." }),
       status(["Draft", "Posted", "Cancelled"]),
-      ...tradeTotals(),
+      ...salesTotals(),
       s("fbr_status", "FBR status", ["Not submitted", "Accepted", "Rejected"], { readonly: true, list: true }),
       t("fbr_invoice_no", "FBR number", { readonly: true }),
       t("fbr_submitted_at", "FBR date", { readonly: true }),
@@ -336,7 +364,7 @@ export const ENTITIES: Entity[] = [
       s("fbr_scenario", "Sandbox scenario", ["", ...FBR_SCENARIOS], { help: "Sandbox only. Blank uses the default scenario from Settings." }),
       ta("notes", "Notes"),
     ],
-    lines: tradeLines(),
+    lines: salesLines(),
     panel: "fbr",
     actions: [
       { key: "post", label: "Post debit note", from: ["Draft"], style: "primary", confirm: "Post this debit note? The customer will owe this extra amount on the invoice." },
@@ -357,11 +385,11 @@ export const ENTITIES: Entity[] = [
       r("warehouse_id", "Return into", "warehouses", { refWhere: "1=1" }),
       s("refund_from", "Refund any excess from", ["Bank", "Cash"], { help: "If the customer already paid more than is now owed, the difference is refunded from this account." }),
       status(["Draft", "Posted", "Cancelled"]),
-      ...returnTotals(),
+      ...salesTotals(true),
       m("refunded", "Refunded", { readonly: true, default: 0 }),
       ta("notes", "Notes"),
     ],
-    lines: tradeLines(),
+    lines: salesLines(),
     actions: [
       { key: "post", label: "Post credit note", from: ["Draft"], style: "primary", confirm: "Post this credit note? The invoice balance, ledger and (if chosen) stock will be updated." },
       { key: "cancel", label: "Cancel credit note", from: ["Posted"], style: "danger", confirm: "Cancel this credit note? Its stock and ledger entries will be reversed. This cannot be undone." },
@@ -848,6 +876,7 @@ export const DEFAULT_ACCOUNTS: [string, string, string][] = [
   ["1590", "Accumulated Depreciation", "Asset"],
   ["2000", "Accounts Payable", "Liability"],
   ["2100", "Sales Tax (Payable)", "Liability"],
+  ["2110", "FED Payable", "Liability"],
   ["2200", "Salaries Payable", "Liability"],
   ["2210", "Payroll Deductions Payable", "Liability"],
   ["3000", "Owner's Capital", "Equity"],

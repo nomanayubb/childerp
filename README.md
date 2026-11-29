@@ -110,6 +110,17 @@ days; its sales tax may not exceed the original invoice's; a reason is required 
 locked and prints with its FBR number and QR code. **Unconfirmed:** the spec requires a reason but
 does not name the JSON field; we send `reason` and `reasonRemarks`. Confirm in the sandbox.
 
+**Further tax, FED and extra tax** (quotations, sales orders, invoices, credit and debit notes):
+- *Further tax*: set the rate under **Settings → Company profile** (0 = off). It is added
+  automatically to taxable lines when the customer's registration is **Unregistered**; tick
+  *Exempt from further tax* on items it does not apply to. Posted to Sales Tax (Payable).
+- *FED* and *extra tax*: set a % on the item; it is filled in on sale lines (editable per line).
+  FED is posted to **2110 FED Payable**; extra tax to Sales Tax (Payable).
+- Sent to FBR per item as `furtherTax`, `fedPayable` and `extraTax`; `salesTaxApplicable` is the
+  sales tax only and `totalValues` includes every tax. All are charged on the discounted value.
+  Confirm in the sandbox, especially for FED "in sales tax mode" goods, which the spec describes
+  only briefly. POS sales do not add further tax or FED yet.
+
 Tax is now set **per line** (defaults from the item), as FBR requires. Every call is
 logged on the invoice. Put FBR's official logo at `public/fbr-logo.png` to print it.
 
@@ -137,8 +148,7 @@ FBR invoice number.
 - **FBR digital invoicing** is built to the official spec but has **not been run
   against the real FBR gateway** (that needs your tax registration and token). It was
   tested against a local mock that follows the spec. Run FBR's sandbox scenarios first.
-  Not supported yet: sending credit notes to FBR, further tax / extra tax / FED,
-  withholding, 3rd-schedule retail-price items, and sale types beyond standard, reduced,
+  Not supported yet: sending credit notes to FBR, sales tax withheld at source, 3rd-schedule retail-price items, and sale types beyond standard, reduced,
   exempt and zero-rated. Credit notes are recorded in the books only; report them to FBR as
   FBR requires (the spec limits credit notes to specific users).
 - **ZATCA** (Saudi Arabia) is not built.

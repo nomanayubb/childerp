@@ -85,6 +85,8 @@ const COMPANY_COLUMNS: [string, string][] = [
   ["fbr_env", "TEXT NOT NULL DEFAULT 'sandbox'"],
   ["fbr_token_enc", "TEXT"],
   ["fbr_scenario", "TEXT NOT NULL DEFAULT 'SN001'"],
+  // Further tax % on taxable supplies to unregistered buyers (0 = off).
+  ["further_tax_percent", "REAL NOT NULL DEFAULT 0"],
 ];
 
 // Per-user module access (JSON, see lib/permissions.ts) and whether the user may sign in.

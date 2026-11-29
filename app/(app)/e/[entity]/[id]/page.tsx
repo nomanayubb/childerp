@@ -4,6 +4,7 @@ import { requireSession, guardPage, assertEntity } from "@/lib/auth";
 import { canEntity, actionNeeds } from "@/lib/permissions";
 import { entityMap, actionApplies } from "@/lib/schema";
 import { all } from "@/lib/db";
+import { recordHistory } from "@/lib/audit";
 import { plain } from "@/lib/format";
 import { getRow, num } from "@/lib/crud";
 import { deleteEntity, doAction } from "@/lib/actions";
@@ -36,6 +37,7 @@ export default async function EntityDetail({ params, searchParams }: { params: P
   const title = row.number ?? row.name ?? row.title ?? `#${row.id}`;
   const due = Math.max(num(row.total) - num(row.paid) - num(row.credited), 0);
   const related = relatedDocs(s.companyId, e.key, row.id);
+  const history = recordHistory(s.companyId, e.key, row.id);
 
   return (
     <div className="mx-auto max-w-5xl space-y-5">
@@ -105,6 +107,20 @@ export default async function EntityDetail({ params, searchParams }: { params: P
       )}
 
       {e.panel && <Panel kind={e.panel} companyId={s.companyId} row={row} canAct={canEntity(s, e, "full")} />}
+
+      {history.length > 0 && (
+        <details className="card">
+          <summary className="cursor-pointer px-5 py-3 font-semibold">History <span className="text-sm font-normal text-slate-500">({history.length} entr{history.length === 1 ? "y" : "ies"} — who changed what)</span></summary>
+          <ul className="divide-y divide-slate-100 border-t border-slate-100">
+            {history.map((h) => (
+              <li key={h.id} className="px-5 py-2 text-sm">
+                <div><span className="tabular-nums text-slate-500">{h.at}</span> · <strong>{h.user_name ?? "—"}</strong> · {h.summary}</div>
+                {h.details && h.details !== "No changes" && <div className="mt-0.5 whitespace-pre-wrap text-slate-600">{h.details}</div>}
+              </li>
+            ))}
+          </ul>
+        </details>
+      )}
     </div>
   );
 }

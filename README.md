@@ -74,6 +74,17 @@ Outlet Comparison) are all computed from posted ledger and stock data.
 - Untick **Can sign in** to disable someone (they are signed out at once). Resetting a password also
   signs them out. Checks are enforced on the server, not just by hiding buttons.
 
+## Audit log
+
+**Audit log** in the menu (administrators only) lists who did what and when, newest first:
+records created, edited (with old → new values) and deleted; every button such as Post, Approve,
+Cancel, Reverse and Refund; POS sales; FBR checks and submissions; company, FBR and user changes;
+sign-ins, failed sign-ins and sign-outs; and attempts blocked for lack of permission. Filter by
+user, type of event, record type, dates or text. Each record also has a **History** section.
+
+Entries cannot be edited or deleted from the app. Passwords and the FBR token are never written
+to the log ("New token saved" / "Password reset" only). Times are in the server's local time.
+
 ## FBR digital invoicing (PRAL)
 
 Implements "Technical Specification for DI API v1.12" (copy in `docs/fbr/`).
@@ -129,5 +140,7 @@ FBR invoice number.
 - SQLite (built into Node) is a single-server database. For many concurrent
   customers, move to PostgreSQL; `lib/db.ts` is the only file that touches it.
 - Permissions are per module, not per warehouse/outlet or per record (a cashier can sell from
-  any outlet). There is no audit log of who changed what yet.
+  any outlet).
+- The audit log records actions taken in the app; someone with direct access to the database
+  file could still change it. Keep the server and `data/` folder secured and backed up.
 - No automated tests yet; the main flows were checked by hand in the browser.

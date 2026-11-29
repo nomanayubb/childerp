@@ -66,6 +66,17 @@ CREATE TABLE IF NOT EXISTS fbr_log (
   created_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
 CREATE INDEX IF NOT EXISTS idx_fbr_log_inv ON fbr_log (company_id, invoice_id);
+
+-- Who did what, when. Append-only: the app never updates or deletes these rows.
+CREATE TABLE IF NOT EXISTS audit_log (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  company_id INTEGER NOT NULL, at TEXT NOT NULL,
+  user_id INTEGER, user_name TEXT,
+  kind TEXT NOT NULL, summary TEXT NOT NULL,
+  entity TEXT, record_id INTEGER, record_label TEXT, details TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_audit_company ON audit_log (company_id, id);
+CREATE INDEX IF NOT EXISTS idx_audit_record ON audit_log (company_id, entity, record_id);
 `;
 
 // Company-level FBR settings (the token is stored encrypted, see lib/secret.ts).

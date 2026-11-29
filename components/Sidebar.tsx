@@ -11,7 +11,7 @@ export interface NavModule {
   items: { href: string; label: string }[];
 }
 
-export default function Sidebar({ modules }: { modules: NavModule[] }) {
+export default function Sidebar({ modules, isAdmin = false }: { modules: NavModule[]; isAdmin?: boolean }) {
   const path = usePathname();
   const active = modules.find((m) => m.items.some((i) => path.startsWith(i.href.split("?")[0])) || path === `/m/${m.key}`)?.key;
   const [open, setOpen] = useState<string | null>(active ?? null);
@@ -51,6 +51,11 @@ export default function Sidebar({ modules }: { modules: NavModule[] }) {
       <Link href="/settings" className={`mt-2 flex items-center gap-2 rounded-md px-3 py-2 font-medium ${path === "/settings" ? "bg-teal-700 text-white" : "text-slate-200 hover:bg-white/10"}`}>
         <span aria-hidden>⚙️</span> Settings
       </Link>
+      {isAdmin && (
+        <Link href="/audit" onClick={() => setMobile(false)} className={`flex items-center gap-2 rounded-md px-3 py-2 font-medium ${path === "/audit" ? "bg-teal-700 text-white" : "text-slate-200 hover:bg-white/10"}`}>
+          <span aria-hidden>🔎</span> Audit log
+        </Link>
+      )}
     </nav>
   );
 

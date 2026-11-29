@@ -55,6 +55,8 @@ export default async function PrintDoc({ params }: { params: Promise<{ entity: s
           {row.due_date && <div className="text-sm">Due: {row.due_date}</div>}
           {row.invoice_id__label && <div className="text-sm">Against invoice: <strong>{row.invoice_id__label}</strong></div>}
           {row.bill_id__label && <div className="text-sm">Against bill: <strong>{row.bill_id__label}</strong></div>}
+          {row.sale_id__label && <div className="text-sm">Against receipt: <strong>{row.sale_id__label}</strong></div>}
+          {e.key === "pos_returns" && row.method && <div className="text-sm">Refunded by: {row.method}</div>}
           {row.reason && <div className="text-sm">Reason: {row.reason}</div>}
           {row.status === "Cancelled" && <div className="mt-1 text-sm font-bold text-red-700">CANCELLED</div>}
           {irn && <div className="text-sm">FBR Invoice No.: <strong className="font-mono">{irn}</strong></div>}

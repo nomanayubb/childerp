@@ -173,7 +173,28 @@ export function saveRow(companyId: number, e: Entity, id: number | null, input: 
 }
 
 /** Entity-specific calculations done on the server so totals can't be tampered with. */
+/** Source document of a return/refund: its discount is shared pro rata, POS refunds keep the sale's tax rate. */
+const RETURN_SOURCES: Record<string, [string, string]> = {
+  credit_notes: ["sales_invoices", "invoice_id"],
+  purchase_returns: ["purchase_bills", "bill_id"],
+  pos_returns: ["pos_sales", "sale_id"],
+};
+
+function applyReturnTerms(companyId: number, e: Entity, v: Row, lines: Row[]) {
+  const [srcTable, link] = RETURN_SOURCES[e.key];
+  const src = get<Row>(`SELECT subtotal, discount, tax_amount FROM "${srcTable}" WHERE id=? AND company_id=?`, v[link], companyId);
+  if (!src) return;
+  if (e.key === "pos_returns") {
+    const net = num(src.subtotal) - num(src.discount);
+    const pct = net > 0 ? Math.round((num(src.tax_amount) / net) * 10000) / 100 : 0;
+    for (const l of lines) l.tax_percent = pct;
+  }
+  const gross = round2(lines.reduce((s, l) => s + Math.max(num(l.qty), 0) * Math.max(num(l.rate), 0), 0));
+  v.discount = num(src.subtotal) > 0 ? round2((num(src.discount) * gross) / num(src.subtotal)) : 0;
+}
+
 function applyComputed(companyId: number, e: Entity, v: Row, lines: Row[], existing: Row | null) {
+  if (RETURN_SOURCES[e.key]) applyReturnTerms(companyId, e, v, lines);
   if (e.trade) {
     for (const l of lines) {
       if (num(l.qty) < 0 || num(l.rate) < 0) throw new Error("Quantity and rate cannot be negative.");
@@ -212,6 +233,12 @@ function applyComputed(companyId: number, e: Entity, v: Row, lines: Row[], exist
       const src = get<Row>(`SELECT party_id, warehouse_id FROM "${srcTable}" WHERE id=? AND company_id=?`, v[link], companyId);
       v.party_id = src?.party_id ?? null;
       if (!v.warehouse_id) v.warehouse_id = src?.warehouse_id ?? null;
+      break;
+    }
+    case "pos_returns": {
+      const sale = get<Row>(`SELECT customer_name, warehouse_id FROM pos_sales WHERE id=? AND company_id=?`, v.sale_id, companyId);
+      v.customer_name = sale?.customer_name ?? null;
+      if (!v.warehouse_id) v.warehouse_id = sale?.warehouse_id ?? null;
       break;
     }
     case "vendor_payments": {

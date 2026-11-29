@@ -83,13 +83,13 @@ export default async function EntityDetail({ params, searchParams }: { params: P
 
       <EntityForm
         key={`${row.id}-${row.status}-${row.total ?? ""}`}
-        entity={e} row={row} lines={lines} locked={locked} preset={{}} today={today()}
+        entity={e} row={row} lines={lines} locked={locked} preset={{}} today={today()} discountRate={returnDiscountRate(s.companyId, e.key, row)}
         {...loadFormSupport(s.companyId, e)}
       />
 
       {related.length > 0 && (
         <section className="card p-5">
-          <h2 className="mb-3 font-semibold">Payments, returns and credit notes</h2>
+          <h2 className="mb-3 font-semibold">{e.key === "pos_sales" ? "Refunds" : "Payments, returns and credit notes"}</h2>
           <table className="tbl">
             <thead><tr><th>Document</th><th>Type</th><th>Date</th><th className="text-right">Amount</th><th>Status</th></tr></thead>
             <tbody>
@@ -109,6 +109,14 @@ export default async function EntityDetail({ params, searchParams }: { params: P
   );
 }
 
+/** For returns/refunds: the original document's discount as a share of its subtotal. */
+function returnDiscountRate(companyId: number, entity: string, row: Record<string, unknown>): number | null {
+  const src = ({ credit_notes: ["sales_invoices", "invoice_id"], purchase_returns: ["purchase_bills", "bill_id"], pos_returns: ["pos_sales", "sale_id"] } as Record<string, [string, string]>)[entity];
+  if (!src) return null;
+  const doc = all<{ subtotal: number; discount: number }>(`SELECT subtotal, discount FROM "${src[0]}" WHERE id=? AND company_id=?`, row[src[1]], companyId)[0];
+  return doc && Number(doc.subtotal) > 0 ? Number(doc.discount) / Number(doc.subtotal) : 0;
+}
+
 type Rel = { entity: string; id: number; number: string; kind: string; date: string; amount: number; status: string };
 
 /** Payments and credit/debit notes recorded against an invoice or bill. */
@@ -124,6 +132,9 @@ function relatedDocs(companyId: number, entity: string, id: number): Rel[] {
       ...all<Rel>(`SELECT 'vendor_payments' entity, id, number, 'Payment' kind, date, amount, status FROM vendor_payments WHERE company_id=? AND bill_id=?`, companyId, id),
       ...all<Rel>(`SELECT 'purchase_returns' entity, id, number, 'Purchase return' kind, date, total amount, status FROM purchase_returns WHERE company_id=? AND bill_id=?`, companyId, id),
     ].sort((a, b) => String(a.date).localeCompare(String(b.date)));
+  }
+  if (entity === "pos_sales") {
+    return all<Rel>(`SELECT 'pos_returns' entity, id, number, 'Refund' kind, date, total amount, status FROM pos_returns WHERE company_id=? AND sale_id=? ORDER BY date, id`, companyId, id);
   }
   return [];
 }

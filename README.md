@@ -49,6 +49,12 @@ Outlet Comparison) are all computed from posted ledger and stock data.
   (e.g. a bounced cheque). A manual journal entry can be **reversed**. Credit notes and purchase returns
   can be cancelled. Nothing posted is ever deleted; every correction leaves an opposite entry.
 - An invoice accepted by FBR cannot be cancelled; issue a credit note instead.
+- **POS refunds:** open the POS sale (POS → Retail Billing, or **↩ Refund a sale** on the terminal) →
+  **Refund / return items**. Set the quantities, whether the goods go back into stock, and how the money
+  is paid back (Cash / Card / Bank), then **Post refund**. The original discount and tax rate are applied
+  pro rata automatically; refunds cannot exceed what was sold. Users with *Create & edit* POS access can
+  prepare a refund, but only *Full* POS access can post it. Refunds can be cancelled.
+- Returns, credit notes and refunds always take their share of the original discount automatically.
 
 ## Users and permissions
 
@@ -115,8 +121,9 @@ FBR invoice number.
   exempt and zero-rated. Credit notes are recorded in the books only; report them to FBR as
   FBR requires (the spec limits credit notes to specific users).
 - **ZATCA** (Saudi Arabia) is not built.
-- Not reversible yet from the app: POS sales (no refund screen), stock transfers and
-  adjustments, production orders, payroll runs and asset entries. Use a manual journal for now.
+- Not reversible yet from the app: stock transfers and adjustments, production orders,
+  payroll runs and asset entries. Use a manual journal for now.
+- Dates ("today") use the server's local time zone; run the server in Pakistan time.
 - Money is stored as decimal numbers rounded to 2 places (fine for an MVP; consider
   integer minor units before heavy production use).
 - SQLite (built into Node) is a single-server database. For many concurrent

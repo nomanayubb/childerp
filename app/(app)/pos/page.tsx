@@ -1,3 +1,4 @@
+import Link from "next/link";
 import { requireSession, guardPage, assertModule } from "@/lib/auth";
 import { all } from "@/lib/db";
 import PosTerminal, { type PosItem } from "@/components/PosTerminal";
@@ -17,7 +18,10 @@ export default async function PosPage() {
 
   return (
     <div className="mx-auto max-w-7xl">
-      <h1 className="mb-4 text-2xl font-bold">🏪 POS Terminal</h1>
+      <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
+        <h1 className="text-2xl font-bold">🏪 POS Terminal</h1>
+        <Link href="/e/pos_sales" className="btn">↩ Refund a sale</Link>
+      </div>
       <PosTerminal items={items} outlets={outlets} currency={s.currency} />
     </div>
   );

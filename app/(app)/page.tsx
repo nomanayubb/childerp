@@ -1,7 +1,7 @@
 import Link from "next/link";
 import { requireSession } from "@/lib/auth";
 import { all, get } from "@/lib/db";
-import { plain } from "@/lib/format";
+import { plain, localDate } from "@/lib/format";
 import { MODULES, entityMap } from "@/lib/schema";
 import { canEntity, canModule, canReport } from "@/lib/permissions";
 import { navModules } from "@/lib/nav";
@@ -14,14 +14,15 @@ export default async function Dashboard({ searchParams }: { searchParams: Promis
   const sp = await searchParams;
   const seeEntity = (key: string) => canEntity(s, entityMap[key], "view");
   const c = s.companyId;
-  const month = new Date().toISOString().slice(0, 7);
-  const today = new Date().toISOString().slice(0, 10);
+  const today = localDate();
+  const month = today.slice(0, 7);
 
   // Net sales for a month: invoices + POS, less posted credit notes.
   const monthSales = (key: string) =>
     n(get(`SELECT SUM(total) v FROM sales_invoices WHERE company_id=? AND status IN ('Posted','Partially Paid','Paid','Credited') AND substr(date,1,7)=?`, c, key)?.v)
     + n(get(`SELECT SUM(total) v FROM pos_sales WHERE company_id=? AND substr(date,1,7)=?`, c, key)?.v)
-    - n(get(`SELECT SUM(total) v FROM credit_notes WHERE company_id=? AND status='Posted' AND substr(date,1,7)=?`, c, key)?.v);
+    - n(get(`SELECT SUM(total) v FROM credit_notes WHERE company_id=? AND status='Posted' AND substr(date,1,7)=?`, c, key)?.v)
+    - n(get(`SELECT SUM(total) v FROM pos_returns WHERE company_id=? AND status='Posted' AND substr(date,1,7)=?`, c, key)?.v);
   const open = `MAX(total-COALESCE(paid,0)-COALESCE(credited,0),0)`;
   const salesMonth = monthSales(month);
   const receivable = n(get(`SELECT SUM(${open}) v FROM sales_invoices WHERE company_id=? AND status IN ('Posted','Partially Paid')`, c)?.v);
@@ -38,7 +39,7 @@ export default async function Dashboard({ searchParams }: { searchParams: Promis
   const months: { m: string; v: number }[] = [];
   for (let i = 5; i >= 0; i--) {
     const d = new Date(); d.setDate(1); d.setMonth(d.getMonth() - i);
-    const key = d.toISOString().slice(0, 7);
+    const key = localDate(d).slice(0, 7);
     months.push({ m: key, v: Math.max(monthSales(key), 0) });
   }
   const max = Math.max(...months.map((x) => x.v), 1);

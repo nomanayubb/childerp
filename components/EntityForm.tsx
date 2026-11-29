@@ -19,6 +19,7 @@ interface Props {
   locked: boolean;
   preset: Record<string, string>;
   today: string;
+  discountRate?: number | null; // returns/refunds: original discount ÷ original subtotal
 }
 
 const money = (n: number) => n.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
@@ -32,7 +33,7 @@ function initialValue(f: Field, row: Row | null, state: FormState, preset: Recor
   return f.default ?? "";
 }
 
-export default function EntityForm({ entity, row, lines, options, itemPrices, priceKey, locked, preset, today }: Props) {
+export default function EntityForm({ entity, row, lines, options, itemPrices, priceKey, locked, preset, today, discountRate }: Props) {
   const [state, action, pending] = useActionState(saveEntity, {} as FormState);
   const lineFields = entity.lines ?? [];
   const editableLines = !!entity.lines && !entity.linesReadonly;
@@ -62,7 +63,10 @@ export default function EntityForm({ entity, row, lines, options, itemPrices, pr
     }));
 
   const lineAmount = (r: Row) => toNum(r.qty) * toNum(r.rate);
-  const trade = entity.trade ? computeTrade(rows as any, discount) : null;
+  // Returns/refunds share the original discount pro rata (the server does the same on save).
+  const gross = rows.reduce((s, r) => s + Math.max(lineAmount(r), 0), 0);
+  const effDiscount = discountRate != null ? Math.round(gross * discountRate * 100) / 100 : discount;
+  const trade = entity.trade ? computeTrade(rows as any, effDiscount) : null;
   const debit = rows.reduce((s, r) => s + toNum(r.debit), 0);
   const credit = rows.reduce((s, r) => s + toNum(r.credit), 0);
 

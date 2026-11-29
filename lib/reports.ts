@@ -193,20 +193,26 @@ export function salesReport(companyId: number, { from, to }: Range): Report {
        FROM credit_notes n LEFT JOIN sales_invoices i ON i.id=n.invoice_id LEFT JOIN customers c ON c.id=n.party_id
       WHERE n.company_id=? AND n.status='Posted' AND n.date BETWEEN ? AND ? ORDER BY n.date, n.id`, companyId, from, to);
   const pos = get<Row>(`SELECT COUNT(*) c, COALESCE(SUM(total),0) t FROM pos_sales WHERE company_id=? AND date BETWEEN ? AND ?`, companyId, from, to)!;
+  const posRefunds = all<Row>(
+    `SELECT r.number, r.date, s.number invoice, COALESCE(r.customer_name,'Walk-in') customer, r.reason, r.total
+       FROM pos_returns r LEFT JOIN pos_sales s ON s.id=r.sale_id
+      WHERE r.company_id=? AND r.status='Posted' AND r.date BETWEEN ? AND ? ORDER BY r.date, r.id`, companyId, from, to);
   const inv = r2(byCustomer.reduce((s, r) => s + n(r.total), 0));
   const cn = r2(credits.reduce((s, r) => s + n(r.total), 0));
+  const pr = r2(posRefunds.reduce((s, r) => s + n(r.total), 0));
   return {
     title: "Sales Report",
     summary: [
       { label: "Invoiced", value: inv, kind: "money" },
       { label: "POS sales", value: r2(n(pos.t)), kind: "money" },
-      { label: "Credit notes", value: -cn, kind: "money", tone: cn ? "bad" : undefined },
-      { label: "Net sales", value: r2(inv + n(pos.t) - cn), kind: "money", tone: "good" },
+      { label: "Credit notes + POS refunds", value: -r2(cn + pr), kind: "money", tone: cn + pr ? "bad" : undefined },
+      { label: "Net sales", value: r2(inv + n(pos.t) - cn - pr), kind: "money", tone: "good" },
     ],
     sections: [
       { heading: "By customer (invoices)", columns: [T("customer", "Customer"), N("docs", "Invoices"), M("total", "Total"), M("credited", "Credited"), M("paid", "Received")], rows: byCustomer },
       { heading: "By item (invoices)", columns: [T("item", "Item"), N("qty", "Qty sold"), M("amount", "Amount")], rows: byItem },
       { heading: "Credit notes (sales returns)", columns: [T("number", "Credit note"), T("date", "Date"), T("invoice", "Invoice"), T("customer", "Customer"), T("reason", "Reason"), M("total", "Amount")], rows: credits, footer: credits.length ? { number: "Total", total: cn } : undefined },
+      { heading: "POS refunds", columns: [T("number", "Refund"), T("date", "Date"), T("invoice", "POS receipt"), T("customer", "Customer"), T("reason", "Reason"), M("total", "Amount")], rows: posRefunds, footer: posRefunds.length ? { number: "Total", total: pr } : undefined },
     ],
   };
 }
@@ -292,18 +298,19 @@ export function payables(companyId: number, { to }: Range): Report {
 
 export function outletComparison(companyId: number, { from, to }: Range): Report {
   const rows = all<Row>(
-    `SELECT w.name outlet, COUNT(p.id) sales, COALESCE(SUM(p.total),0) total, COALESCE(SUM(p.discount),0) discount
+    `SELECT w.name outlet, COUNT(p.id) sales, COALESCE(SUM(p.total),0) total, COALESCE(SUM(p.discount),0) discount,
+            (SELECT COALESCE(SUM(r.total),0) FROM pos_returns r WHERE r.company_id=w.company_id AND r.warehouse_id=w.id AND r.status='Posted' AND r.date BETWEEN ? AND ?) refunds
        FROM warehouses w LEFT JOIN pos_sales p ON p.warehouse_id=w.id AND p.date BETWEEN ? AND ?
-      WHERE w.company_id=? AND w.type='Outlet' GROUP BY w.id ORDER BY total DESC`, from, to, companyId,
+      WHERE w.company_id=? AND w.type='Outlet' GROUP BY w.id ORDER BY total DESC`, from, to, from, to, companyId,
   ).map((r) => {
     const stock = n(get<Row>(
       `SELECT COALESCE(SUM(m.qty*i.avg_cost),0) v FROM stock_moves m JOIN items i ON i.id=m.item_id WHERE m.company_id=? AND m.warehouse_id=(SELECT id FROM warehouses WHERE company_id=? AND name=? AND type='Outlet' LIMIT 1)`,
       companyId, companyId, r.outlet)?.v);
-    return { ...r, total: r2(n(r.total)), avg: r.sales ? r2(n(r.total) / r.sales) : 0, stock: r2(stock) };
+    return { ...r, total: r2(n(r.total)), refunds: r2(n(r.refunds)), net: r2(n(r.total) - n(r.refunds)), avg: r.sales ? r2(n(r.total) / r.sales) : 0, stock: r2(stock) };
   });
   return {
     title: "Outlet Comparison (POS)",
-    sections: [{ columns: [T("outlet", "Outlet"), N("sales", "Sales count"), M("total", "Sales total"), M("avg", "Average ticket"), M("discount", "Discounts"), M("stock", "Stock value")], rows }],
+    sections: [{ columns: [T("outlet", "Outlet"), N("sales", "Sales count"), M("total", "Sales total"), M("refunds", "Refunds"), M("net", "Net sales"), M("avg", "Average ticket"), M("discount", "Discounts"), M("stock", "Stock value")], rows }],
     note: rows.length ? undefined : "No outlets yet. Create outlets under POS → Multi Outlet Setup.",
   };
 }

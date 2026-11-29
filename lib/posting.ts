@@ -4,12 +4,11 @@ import { all, get, run, tx, nextNumber } from "./db";
 import { entityOrThrow, getRow, num } from "./crud";
 import { tableOf, actionApplies } from "./schema";
 import { computeTrade, type TradeLineInput } from "./trade";
+import { today } from "./format";
 
 type Row = Record<string, any>;
 const round2 = (n: number) => Math.round((n + Number.EPSILON) * 100) / 100;
 const plainAmt = (n: number) => round2(n).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
-const today = () => new Date().toISOString().slice(0, 10);
-
 // ---------------------------------------------------------------- accounts
 const ACC = {
   cash: "1000", bank: "1010", ar: "1100", inventory: "1200", fixed: "1500", accdep: "1590",
@@ -208,13 +207,22 @@ function settleStatus(total: unknown, paid: unknown, credited: unknown): string 
 const openBalance = (doc: Row) => Math.max(round2(num(doc.total) - num(doc.paid) - num(doc.credited)), 0);
 
 interface ReturnKind {
-  key: "credit_notes" | "purchase_returns";
-  srcTable: "sales_invoices" | "purchase_bills";
-  link: "invoice_id" | "bill_id";
-  docWord: string;   // "invoice" / "bill"
+  key: "credit_notes" | "purchase_returns" | "pos_returns";
+  srcTable: "sales_invoices" | "purchase_bills" | "pos_sales";
+  link: "invoice_id" | "bill_id" | "sale_id";
+  docWord: string;        // "invoice" / "bill" / "sale"
+  prefix: string;         // document number prefix
+  okStatuses: string[];   // source statuses that can still be returned against
 }
-const CREDIT: ReturnKind = { key: "credit_notes", srcTable: "sales_invoices", link: "invoice_id", docWord: "invoice" };
-const PRET: ReturnKind = { key: "purchase_returns", srcTable: "purchase_bills", link: "bill_id", docWord: "bill" };
+const CREDIT: ReturnKind = { key: "credit_notes", srcTable: "sales_invoices", link: "invoice_id", docWord: "invoice", prefix: "CN", okStatuses: ["Posted", "Partially Paid", "Paid"] };
+const PRET: ReturnKind = { key: "purchase_returns", srcTable: "purchase_bills", link: "bill_id", docWord: "bill", prefix: "DN", okStatuses: ["Posted", "Partially Paid", "Paid"] };
+const POSR: ReturnKind = { key: "pos_returns", srcTable: "pos_sales", link: "sale_id", docWord: "sale", prefix: "RFD", okStatuses: ["Completed", "Partially Refunded"] };
+
+/** POS sales charge one tax rate on the whole bill; recover it so refund lines are taxed the same way. */
+const posTaxPercent = (sale: Row) => {
+  const net = num(sale.subtotal) - num(sale.discount);
+  return net > 0 ? Math.round((num(sale.tax_amount) / net) * 10000) / 100 : 0;
+};
 
 /** Item quantities on the source document minus quantities already returned on posted notes. */
 function returnableQty(companyId: number, k: ReturnKind, srcId: number, excludeId: number) {
@@ -234,25 +242,34 @@ function returnableQty(companyId: number, k: ReturnKind, srcId: number, excludeI
 /** Draft credit note / purchase return pre-filled with what is still returnable on the source document. */
 function createReturnDoc(companyId: number, k: ReturnKind, src: { row: Row; lines: Row[] }): number {
   const left = returnableQty(companyId, k, src.row.id, 0);
+  const posTax = k.key === "pos_returns" ? posTaxPercent(src.row) : null;
   const lines: Row[] = src.lines
     .map((l): Row => {
-      if (!l.item_id) return { ...l };
+      const base = posTax === null ? { ...l } : { ...l, tax_percent: posTax };
+      if (!l.item_id) return base;
       const q = Math.min(num(l.qty), Math.max(left.get(l.item_id) ?? 0, 0));
       left.set(l.item_id, round2((left.get(l.item_id) ?? 0) - q));
-      return { ...l, qty: q };
+      return { ...base, qty: q };
     })
     .filter((l) => num(l.qty) > 0);
   if (!lines.length) throw new Error(`Everything on this ${k.docWord} has already been returned.`);
   const gross = round2(lines.reduce((s, l) => s + num(l.qty) * num(l.rate), 0));
   const discount = num(src.row.subtotal) > 0 ? round2((num(src.row.discount) * gross) / num(src.row.subtotal)) : 0;
   const t = computeTrade(lines as TradeLineInput[], discount);
-  const number = nextNumber(companyId, k.key, k.key === "credit_notes" ? "CN" : "DN");
-  const id = run(
-    `INSERT INTO "${k.key}" (company_id, number, "${k.link}", party_id, date, reason, restock, warehouse_id, refund_from, status, subtotal, discount, tax_amount, total, refunded)
-     VALUES (?,?,?,?,?,?,?,?,?,'Draft',?,?,?,?,0)`,
-    companyId, number, src.row.id, src.row.party_id, today(), "Goods returned", "Yes",
-    src.row.warehouse_id ?? defaultWarehouse(companyId), "Bank", t.subtotal, t.discount, t.tax, t.total,
-  ).id;
+  const number = nextNumber(companyId, k.key, k.prefix);
+  const wh = src.row.warehouse_id ?? defaultWarehouse(companyId);
+  const id = k.key === "pos_returns"
+    ? run(
+      `INSERT INTO pos_returns (company_id, number, sale_id, customer_name, date, reason, restock, warehouse_id, method, status, subtotal, discount, tax_amount, total)
+       VALUES (?,?,?,?,?,?,?,?,?,'Draft',?,?,?,?)`,
+      companyId, number, src.row.id, src.row.customer_name, today(), "Goods returned", "Yes", wh,
+      ["Cash", "Card", "Bank"].includes(src.row.method) ? src.row.method : "Cash", t.subtotal, t.discount, t.tax, t.total,
+    ).id
+    : run(
+      `INSERT INTO "${k.key}" (company_id, number, "${k.link}", party_id, date, reason, restock, warehouse_id, refund_from, status, subtotal, discount, tax_amount, total, refunded)
+       VALUES (?,?,?,?,?,?,?,?,?,'Draft',?,?,?,?,0)`,
+      companyId, number, src.row.id, src.row.party_id, today(), "Goods returned", "Yes", wh, "Bank", t.subtotal, t.discount, t.tax, t.total,
+    ).id;
   lines.forEach((l, i) => {
     run(
       `INSERT INTO "${k.key}_lines" (doc_id,item_id,description,qty,rate,tax_percent,amount) VALUES (?,?,?,?,?,?,?)`,
@@ -266,14 +283,18 @@ function createReturnDoc(companyId: number, k: ReturnKind, src: { row: Row; line
 function checkReturn(c: Ctx, k: ReturnKind): Row {
   requireLines(c);
   const src = get<Row>(`SELECT * FROM "${k.srcTable}" WHERE id=? AND company_id=?`, c.row[k.link], c.companyId);
-  if (!src || !["Posted", "Partially Paid", "Paid"].includes(src.status)) throw new Error(`The ${k.docWord} must be posted (and not cancelled or fully credited).`);
+  if (!src || !k.okStatuses.includes(src.status)) {
+    throw new Error(k.key === "pos_returns" ? "This sale has already been fully refunded." : `The ${k.docWord} must be posted (and not cancelled or fully credited).`);
+  }
   if (String(c.row.date) < String(src.date)) throw new Error(`The date cannot be before the ${k.docWord} date (${src.date}).`);
   const prior = num(get<Row>(
     `SELECT COALESCE(SUM(total),0) t FROM "${k.key}" WHERE company_id=? AND "${k.link}"=? AND status='Posted' AND id<>?`,
     c.companyId, src.id, c.id,
   )?.t);
   const room = round2(num(src.total) - prior);
-  if (num(c.row.total) > room + 0.005) throw new Error(`This is more than the ${k.docWord} total. At most ${room.toFixed(2)} can still be credited on ${src.number}.`);
+  // Per-line tax rounding can differ from the original by a paisa per line.
+  const slack = 0.005 + 0.005 * c.lines.length;
+  if (num(c.row.total) > room + slack) throw new Error(`This is more than the ${k.docWord} total. At most ${room.toFixed(2)} can still be ${k.key === "pos_returns" ? "refunded" : "credited"} on ${src.number}.`);
   const left = returnableQty(c.companyId, k, src.id, c.id);
   const want = new Map<number, number>();
   for (const l of c.lines) {
@@ -460,6 +481,55 @@ const HANDLERS: Record<string, Handler> = {
     run(`UPDATE sales_invoices SET credited=?, status=? WHERE id=?`, credited, settleStatus(inv.total, inv.paid, credited), inv.id);
     setStatus(c.table, c.companyId, c.id, "Cancelled");
     return { message: "Credit note cancelled. Stock and ledger entries were reversed." };
+  },
+
+  // ----------------------------------------------------------- POS refunds
+  "pos_sales.refund": (c) => {
+    const id = createReturnDoc(c.companyId, POSR, { row: c.row, lines: c.lines });
+    return { message: "Draft refund created. Set the quantities being returned, then post it.", redirect: `/e/pos_returns/${id}` };
+  },
+  "pos_returns.post": (c) => {
+    const sale = checkReturn(c, POSR);
+    const total = round2(num(c.row.total));
+    let costBack = 0;
+    if (c.row.restock === "Yes") {
+      const wh = c.row.warehouse_id ?? sale.warehouse_id ?? defaultWarehouse(c.companyId);
+      for (const l of c.lines) {
+        const item = l.item_id ? itemById(c.companyId, l.item_id) : undefined;
+        if (!isStockItem(item) || num(l.qty) <= 0) continue;
+        // Back into stock at the cost it left with, so COGS is undone exactly.
+        const orig = get<Row>(`SELECT unit_cost FROM stock_moves WHERE company_id=? AND ref_type='pos_sales' AND ref_id=? AND item_id=? ORDER BY id LIMIT 1`, c.companyId, sale.id, item!.id);
+        const unitCost = orig ? num(orig.unit_cost) : num(item!.avg_cost);
+        stockIn(c.companyId, { item: item!, warehouseId: wh, qty: num(l.qty), unitCost, date: c.row.date, refType: "pos_returns", refId: c.id });
+        costBack += num(l.qty) * unitCost;
+      }
+    }
+    costBack = round2(costBack);
+    postJournal(c.companyId, {
+      date: c.row.date, memo: `POS refund ${c.row.number} on ${sale.number}`, source: `POS refund ${c.row.number}`, sourceId: c.id,
+      lines: [
+        { code: ACC.salesReturns, debit: round2(num(c.row.subtotal) - num(c.row.discount)) },
+        { code: ACC.tax, debit: num(c.row.tax_amount) },
+        { code: c.row.method === "Cash" ? ACC.cash : ACC.bank, credit: total, memo: "Refund to customer" },
+        { code: ACC.inventory, debit: costBack },
+        { code: ACC.cogs, credit: costBack },
+      ],
+    });
+    const refunded = round2(num(sale.refunded) + total);
+    run(`UPDATE pos_sales SET refunded=?, status=? WHERE id=?`, refunded, refunded >= num(sale.total) - 0.05 ? "Refunded" : "Partially Refunded", sale.id);
+    setStatus(c.table, c.companyId, c.id, "Posted");
+    return { message: `Refund posted. Pay the customer ${plainAmt(total)} (${c.row.method === "Cash" ? "cash" : c.row.method.toLowerCase()}).` };
+  },
+  "pos_returns.cancel": (c) => {
+    const sale = get<Row>(`SELECT * FROM pos_sales WHERE id=? AND company_id=?`, c.row.sale_id, c.companyId);
+    if (!sale) throw new Error("POS sale not found.");
+    const date = reversalDate(c.row.date);
+    reverseStockMoves(c.companyId, "pos_returns", c.id, date);
+    reverseDocJournals(c.companyId, `POS refund ${c.row.number}`, c.id, date);
+    const refunded = Math.max(round2(num(sale.refunded) - num(c.row.total)), 0);
+    run(`UPDATE pos_sales SET refunded=?, status=? WHERE id=?`, refunded, refunded <= 0.005 ? "Completed" : "Partially Refunded", sale.id);
+    setStatus(c.table, c.companyId, c.id, "Cancelled");
+    return { message: "Refund cancelled. Stock and ledger entries were reversed." };
   },
 
   // --------------------------------------------------------- Procurement

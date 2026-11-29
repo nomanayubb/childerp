@@ -84,6 +84,14 @@ const tradeTotals = (): Field[] => [
   m("total", "Total", { readonly: true, list: true }),
 ];
 
+// Returns/refunds: the discount is the original document's discount, shared pro rata (set by the server).
+const returnTotals = (): Field[] => [
+  m("subtotal", "Subtotal", { readonly: true }),
+  m("discount", "Share of original discount", { readonly: true, default: 0, help: "Worked out automatically from the original document's discount." }),
+  m("tax_amount", "Tax", { readonly: true }),
+  m("total", "Total", { readonly: true, list: true }),
+];
+
 const tradeLines = (): Field[] => [
   r("item_id", "Item", "items"),
   t("description", "Description"),
@@ -320,7 +328,7 @@ export const ENTITIES: Entity[] = [
       r("warehouse_id", "Return into", "warehouses", { refWhere: "1=1" }),
       s("refund_from", "Refund any excess from", ["Bank", "Cash"], { help: "If the customer already paid more than is now owed, the difference is refunded from this account." }),
       status(["Draft", "Posted", "Cancelled"]),
-      ...tradeTotals(),
+      ...returnTotals(),
       m("refunded", "Refunded", { readonly: true, default: 0 }),
       ta("notes", "Notes"),
     ],
@@ -423,7 +431,7 @@ export const ENTITIES: Entity[] = [
       r("warehouse_id", "Return from", "warehouses", { refWhere: "1=1" }),
       s("refund_from", "Refund received into", ["Bank", "Cash"], { help: "If we already paid more than we now owe, the vendor's refund goes into this account." }),
       status(["Draft", "Posted", "Cancelled"]),
-      ...tradeTotals(),
+      ...returnTotals(),
       m("refunded", "Refund due from vendor", { readonly: true, default: 0 }),
       ta("notes", "Notes"),
     ],
@@ -749,7 +757,7 @@ export const ENTITIES: Entity[] = [
   },
   {
     key: "pos_sales", module: "pos", label: "POS sale", plural: "Retail Billing (POS Sales)",
-    numbered: "POS", noCreate: true, print: true, lock: ["Completed"],
+    numbered: "POS", noCreate: true, print: true, lock: ["Completed", "Partially Refunded", "Refunded"],
     fields: [
       t("number", "Receipt no.", { readonly: true, list: true }),
       d("date", "Date", { list: true }),
@@ -760,9 +768,34 @@ export const ENTITIES: Entity[] = [
       m("discount", "Discount", { default: 0 }),
       m("tax_amount", "Tax", { readonly: true }),
       m("total", "Total", { readonly: true, list: true }),
-      status(["Completed"]),
+      m("refunded", "Refunded", { readonly: true, default: 0, list: true }),
+      status(["Completed", "Partially Refunded", "Refunded"]),
     ],
     lines: tradeLines(),
+    actions: [{ key: "refund", label: "Refund / return items", from: ["Completed", "Partially Refunded"], level: "edit" }],
+    labelSql: "number", searchFields: ["number", "customer_name"], sort: "id DESC",
+  },
+  {
+    key: "pos_returns", module: "pos", label: "POS refund", plural: "POS Refunds",
+    numbered: "RFD", trade: true, print: true, lock: ["Posted", "Cancelled"],
+    fields: [
+      t("number", "Refund no.", { readonly: true, list: true }),
+      r("sale_id", "Against POS sale", "pos_sales", { required: true, list: true, refWhere: "status IN ('Completed','Partially Refunded')" }),
+      t("customer_name", "Customer", { readonly: true }),
+      d("date", "Date", { required: true, list: true }),
+      s("reason", "Reason", ["Goods returned", "Damaged goods", "Wrong item", "Overcharged", "Other"], { list: true }),
+      s("restock", "Goods come back into stock?", ["Yes", "No"], { help: "Yes puts the returned items back into the outlet at their original cost. Choose No for damaged goods you will throw away." }),
+      r("warehouse_id", "Return into outlet", "warehouses", { refWhere: "1=1" }),
+      s("method", "Refund paid by", ["Cash", "Card", "Bank"], { list: true, help: "Cash comes out of Cash in Hand; Card and Bank out of the Bank Account." }),
+      status(["Draft", "Posted", "Cancelled"]),
+      ...returnTotals(),
+      ta("notes", "Notes"),
+    ],
+    lines: tradeLines(),
+    actions: [
+      { key: "post", label: "Post refund", from: ["Draft"], style: "primary", confirm: "Post this refund? The money is paid out and (if chosen) the goods go back into stock." },
+      { key: "cancel", label: "Cancel refund", from: ["Posted"], style: "danger", confirm: "Cancel this refund? Its stock and ledger entries will be reversed. This cannot be undone." },
+    ],
     labelSql: "number", sort: "id DESC",
   },
 ];

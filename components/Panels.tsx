@@ -65,8 +65,8 @@ export default function Panel({ kind, companyId, row, canAct = true, entity = "s
     );
   }
   if (kind === "customer") {
-    const inv = all<Row>(`SELECT id, number, date, due_date, total + COALESCE(debited,0) total, paid, credited, status FROM sales_invoices WHERE company_id=? AND party_id=? ORDER BY id DESC LIMIT 20`, companyId, row.id);
-    const open = num(get<Row>(`SELECT SUM(MAX(total+COALESCE(debited,0)-COALESCE(paid,0)-COALESCE(credited,0),0)) v FROM sales_invoices WHERE company_id=? AND party_id=? AND status IN ('Posted','Partially Paid')`, companyId, row.id)?.v);
+    const inv = all<Row>(`SELECT id, number, date, due_date, total + COALESCE(debited,0) - COALESCE(st_withheld,0) - COALESCE(debit_withheld,0) total, paid, credited, status FROM sales_invoices WHERE company_id=? AND party_id=? ORDER BY id DESC LIMIT 20`, companyId, row.id);
+    const open = num(get<Row>(`SELECT SUM(MAX(total+COALESCE(debited,0)-COALESCE(st_withheld,0)-COALESCE(debit_withheld,0)-COALESCE(paid,0)-COALESCE(credited,0),0)) v FROM sales_invoices WHERE company_id=? AND party_id=? AND status IN ('Posted','Partially Paid')`, companyId, row.id)?.v);
     return (
       <Box title="Account summary">
         <div className="mb-4 grid grid-cols-2 gap-4 sm:grid-cols-3">

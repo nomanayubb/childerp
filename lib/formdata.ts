@@ -22,7 +22,11 @@ export function loadFormSupport(companyId: number, e: Entity) {
   if (SALES_TAX_DOCS.includes(e.key)) {
     const rate = Number(get<{ r: number }>(`SELECT further_tax_percent r FROM companies WHERE id=?`, companyId)?.r ?? 0);
     const unregistered = all<{ id: number }>(`SELECT id FROM customers WHERE company_id=? AND registration_type='Unregistered'`, companyId).map((c) => c.id);
-    salesTax = { furtherRate: rate, unregistered };
+    const withholding: Record<number, number> = {};
+    for (const c of all<{ id: number; p: number }>(`SELECT id, st_withholding_percent p FROM customers WHERE company_id=? AND st_withholding_percent > 0`, companyId)) {
+      withholding[c.id] = Math.min(Number(c.p), 100);
+    }
+    salesTax = { furtherRate: rate, unregistered, withholding };
   }
   return { options, itemPrices, priceKey, salesTax };
 }

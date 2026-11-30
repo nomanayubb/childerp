@@ -35,7 +35,7 @@ export default async function EntityDetail({ params, searchParams }: { params: P
   const actions = (e.actions ?? []).filter((a) => actionApplies(a, row) && canEntity(s, e, actionNeeds(a)));
   const canDelete = canEntity(s, e, "full");
   const title = row.number ?? row.name ?? row.title ?? `#${row.id}`;
-  const due = Math.max(num(row.total) + num(row.debited) - num(row.paid) - num(row.credited), 0);
+  const due = Math.max(num(row.total) + num(row.debited) - num(row.st_withheld) - num(row.debit_withheld) - num(row.paid) - num(row.credited), 0);
   const related = relatedDocs(s.companyId, e.key, row.id);
   const history = recordHistory(s.companyId, e.key, row.id);
 

@@ -127,8 +127,8 @@ function createLinked(companyId: number, fromKey: string, toKey: string, fromId:
   // Sales documents also carry further tax, FED and extra tax.
   const salesTaxes = SALES_TAX_DOCS.includes(to.key) && SALES_TAX_DOCS.includes(from.key);
   if (salesTaxes) {
-    cols.push("further_tax", "fed_amount", "extra_tax");
-    vals.push(num(src.row.further_tax), num(src.row.fed_amount), num(src.row.extra_tax));
+    cols.push("further_tax", "fed_amount", "extra_tax", "st_withheld");
+    vals.push(num(src.row.further_tax), num(src.row.fed_amount), num(src.row.extra_tax), num(src.row.st_withheld));
   }
   if (to.key === "sales_invoices") { cols.push("fbr_status"); vals.push("Not submitted"); }
   const newId = run(
@@ -137,8 +137,8 @@ function createLinked(companyId: number, fromKey: string, toKey: string, fromId:
   for (const l of src.lines) {
     if (salesTaxes) {
       run(
-        `INSERT INTO "${tableOf(to)}_lines" (doc_id,item_id,description,qty,rate,tax_percent,fed_percent,extra_percent,further_percent,amount) VALUES (?,?,?,?,?,?,?,?,?,?)`,
-        newId, l.item_id, l.description, l.qty, l.rate, l.tax_percent ?? 0, num(l.fed_percent), num(l.extra_percent), num(l.further_percent), l.amount,
+        `INSERT INTO "${tableOf(to)}_lines" (doc_id,item_id,description,qty,rate,tax_percent,fed_percent,extra_percent,further_percent,withheld_percent,amount) VALUES (?,?,?,?,?,?,?,?,?,?,?)`,
+        newId, l.item_id, l.description, l.qty, l.rate, l.tax_percent ?? 0, num(l.fed_percent), num(l.extra_percent), num(l.further_percent), num(l.withheld_percent), l.amount,
       );
     } else {
       run(
@@ -222,7 +222,8 @@ function settleStatus(total: unknown, paid: unknown, credited: unknown): string 
 }
 
 /** What the document is worth now: its total plus any debit notes (extra charges) on it. */
-const grossOf = (doc: Row) => round2(num(doc.total) + num(doc.debited));
+// Minus any sales tax the customer withholds at source (they pay that to FBR, not to us).
+const grossOf = (doc: Row) => round2(num(doc.total) + num(doc.debited) - num(doc.st_withheld) - num(doc.debit_withheld));
 const openBalance = (doc: Row) => Math.max(round2(grossOf(doc) - num(doc.paid) - num(doc.credited)), 0);
 
 interface ReturnKind {
@@ -290,12 +291,12 @@ function createReturnDoc(companyId: number, k: ReturnKind, src: { row: Row; line
       companyId, number, src.row.id, src.row.party_id, today(), "Goods returned", "Yes", wh, "Bank", t.subtotal, t.discount, t.tax, t.total,
     ).id;
   const salesTaxes = k.key === "credit_notes";
-  if (salesTaxes) run(`UPDATE credit_notes SET further_tax=?, fed_amount=?, extra_tax=? WHERE id=?`, t.further, t.fed, t.extra, id);
+  if (salesTaxes) run(`UPDATE credit_notes SET further_tax=?, fed_amount=?, extra_tax=?, st_withheld=? WHERE id=?`, t.further, t.fed, t.extra, t.withheld, id);
   lines.forEach((l, i) => {
     if (salesTaxes) {
       run(
-        `INSERT INTO credit_notes_lines (doc_id,item_id,description,qty,rate,tax_percent,fed_percent,extra_percent,further_percent,amount) VALUES (?,?,?,?,?,?,?,?,?,?)`,
-        id, l.item_id, l.description, l.qty, l.rate, l.tax_percent ?? 0, num(l.fed_percent), num(l.extra_percent), num(l.further_percent), t.lines[i].amount,
+        `INSERT INTO credit_notes_lines (doc_id,item_id,description,qty,rate,tax_percent,fed_percent,extra_percent,further_percent,withheld_percent,amount) VALUES (?,?,?,?,?,?,?,?,?,?,?)`,
+        id, l.item_id, l.description, l.qty, l.rate, l.tax_percent ?? 0, num(l.fed_percent), num(l.extra_percent), num(l.further_percent), num(l.withheld_percent), t.lines[i].amount,
       );
     } else {
       run(
@@ -319,7 +320,8 @@ function checkReturn(c: Ctx, k: ReturnKind): Row {
     `SELECT COALESCE(SUM(total),0) t FROM "${k.key}" WHERE company_id=? AND "${k.link}"=? AND status='Posted' AND id<>?`,
     c.companyId, src.id, c.id,
   )?.t);
-  const room = round2(grossOf(src) - prior);
+  // Compared before withholding: note totals and invoice totals both include the full sales tax.
+  const room = round2(num(src.total) + num(src.debited) - prior);
   // Per-line tax rounding can differ from the original by a paisa per line.
   const slack = 0.005 + 0.005 * c.lines.length;
   if (num(c.row.total) > room + slack) throw new Error(`This is more than the ${k.docWord} total. At most ${room.toFixed(2)} can still be ${k.key === "pos_returns" ? "refunded" : "credited"} on ${src.number}.`);
@@ -416,9 +418,9 @@ const HANDLERS: Record<string, Handler> = {
     postJournal(c.companyId, {
       date: c.row.date, memo: `Sales invoice ${c.row.number}`, source: `Invoice ${c.row.number}`, sourceId: c.id,
       lines: [
-        { code: ACC.ar, debit: num(c.row.total) },
+        { code: ACC.ar, debit: round2(num(c.row.total) - num(c.row.st_withheld)) },
         { code: ACC.sales, credit: net },
-        { code: ACC.tax, credit: salesTaxTotal(c.row) },
+        { code: ACC.tax, credit: round2(salesTaxTotal(c.row) - num(c.row.st_withheld)), memo: num(c.row.st_withheld) > 0 ? `Net of ${plainAmt(num(c.row.st_withheld))} withheld by customer` : undefined },
         { code: ACC.fed, credit: num(c.row.fed_amount), memo: "FED" },
         { code: ACC.cogs, debit: cogs },
         { code: ACC.inventory, credit: cogs },
@@ -466,7 +468,8 @@ const HANDLERS: Record<string, Handler> = {
   },
   "credit_notes.post": (c) => {
     const inv = checkReturn(c, CREDIT);
-    const total = round2(num(c.row.total));
+    // What the customer is actually owed back: the total less tax they withheld at source.
+    const total = round2(num(c.row.total) - num(c.row.st_withheld));
     const applied = Math.min(total, openBalance(inv));
     const refund = round2(total - applied);
     let costBack = 0;
@@ -487,7 +490,7 @@ const HANDLERS: Record<string, Handler> = {
       date: c.row.date, memo: `Credit note ${c.row.number} on ${inv.number}`, source: `Credit note ${c.row.number}`, sourceId: c.id,
       lines: [
         { code: ACC.salesReturns, debit: round2(num(c.row.subtotal) - num(c.row.discount)) },
-        { code: ACC.tax, debit: salesTaxTotal(c.row) },
+        { code: ACC.tax, debit: round2(salesTaxTotal(c.row) - num(c.row.st_withheld)) },
         { code: ACC.fed, debit: num(c.row.fed_amount), memo: "FED" },
         { code: ACC.ar, credit: applied },
         { code: c.row.refund_from === "Cash" ? ACC.cash : ACC.bank, credit: refund, memo: refund > 0 ? "Refund to customer" : undefined },
@@ -507,7 +510,7 @@ const HANDLERS: Record<string, Handler> = {
     const date = reversalDate(c.row.date);
     reverseDocJournals(c.companyId, `Credit note ${c.row.number}`, c.id, date);
     reverseStockMoves(c.companyId, "credit_notes", c.id, date);
-    const credited = Math.max(round2(num(inv.credited) - (num(c.row.total) - num(c.row.refunded))), 0);
+    const credited = Math.max(round2(num(inv.credited) - (num(c.row.total) - num(c.row.st_withheld) - num(c.row.refunded))), 0);
     run(`UPDATE sales_invoices SET credited=?, status=? WHERE id=?`, credited, settleStatus(grossOf(inv), inv.paid, credited), inv.id);
     setStatus(c.table, c.companyId, c.id, "Cancelled");
     return { message: "Credit note cancelled. Stock and ledger entries were reversed." };
@@ -524,8 +527,8 @@ const HANDLERS: Record<string, Handler> = {
     ).id;
     for (const l of c.lines) {
       run(
-        `INSERT INTO sales_debit_notes_lines (doc_id,item_id,description,qty,rate,tax_percent,fed_percent,extra_percent,further_percent,amount) VALUES (?,?,?,?,0,?,?,?,?,0)`,
-        id, l.item_id, l.description, l.qty, l.tax_percent ?? 0, num(l.fed_percent), num(l.extra_percent), num(l.further_percent),
+        `INSERT INTO sales_debit_notes_lines (doc_id,item_id,description,qty,rate,tax_percent,fed_percent,extra_percent,further_percent,withheld_percent,amount) VALUES (?,?,?,?,0,?,?,?,?,?,0)`,
+        id, l.item_id, l.description, l.qty, l.tax_percent ?? 0, num(l.fed_percent), num(l.extra_percent), num(l.further_percent), num(l.withheld_percent),
       );
     }
     return { message: "Draft debit note created. Enter the extra amount per unit on each line (remove lines that do not change), then post it.", redirect: `/e/sales_debit_notes/${id}` };
@@ -547,27 +550,32 @@ const HANDLERS: Record<string, Handler> = {
     postJournal(c.companyId, {
       date: c.row.date, memo: `Debit note ${c.row.number} on ${inv.number}`, source: `Debit note ${c.row.number}`, sourceId: c.id,
       lines: [
-        { code: ACC.ar, debit: num(c.row.total) },
+        { code: ACC.ar, debit: round2(num(c.row.total) - num(c.row.st_withheld)) },
         { code: ACC.sales, credit: round2(num(c.row.subtotal) - num(c.row.discount)) },
-        { code: ACC.tax, credit: salesTaxTotal(c.row) },
+        { code: ACC.tax, credit: round2(salesTaxTotal(c.row) - num(c.row.st_withheld)) },
         { code: ACC.fed, credit: num(c.row.fed_amount), memo: "FED" },
       ],
     });
-    const debited = round2(num(inv.debited) + num(c.row.total));
-    run(`UPDATE sales_invoices SET debited=?, status=? WHERE id=?`, debited, settleStatus(round2(num(inv.total) + debited), inv.paid, inv.credited), inv.id);
+    // The invoice keeps the gross extra charge (debited) and the tax the customer withholds on it.
+    const after = { ...inv, debited: round2(num(inv.debited) + num(c.row.total)), debit_withheld: round2(num(inv.debit_withheld) + num(c.row.st_withheld)) };
+    run(`UPDATE sales_invoices SET debited=?, debit_withheld=?, status=? WHERE id=?`, after.debited, after.debit_withheld, settleStatus(grossOf(after), inv.paid, inv.credited), inv.id);
     setStatus(c.table, c.companyId, c.id, "Posted");
-    return { message: `Debit note posted. ${inv.number} now has ${plainAmt(num(c.row.total))} more to collect.` };
+    return { message: `Debit note posted. ${inv.number} now has ${plainAmt(num(c.row.total) - num(c.row.st_withheld))} more to collect.` };
   },
   "sales_debit_notes.cancel": (c) => {
     if (c.row.fbr_status === "Accepted") throw new Error("This debit note was accepted by FBR and cannot be cancelled. Issue a credit note on the invoice instead.");
     const inv = get<Row>(`SELECT * FROM sales_invoices WHERE id=? AND company_id=?`, c.row.invoice_id, c.companyId);
     if (!inv) throw new Error("Invoice not found.");
-    const debited = Math.max(round2(num(inv.debited) - num(c.row.total)), 0);
-    if (num(inv.paid) + num(inv.credited) > num(inv.total) + debited + 0.005) {
+    const after = {
+      ...inv,
+      debited: Math.max(round2(num(inv.debited) - num(c.row.total)), 0),
+      debit_withheld: Math.max(round2(num(inv.debit_withheld) - num(c.row.st_withheld)), 0),
+    };
+    if (num(inv.paid) + num(inv.credited) > grossOf(after) + 0.005) {
       throw new Error("The customer has already paid part of this extra charge. Reverse that payment first.");
     }
     reverseDocJournals(c.companyId, `Debit note ${c.row.number}`, c.id, reversalDate(c.row.date));
-    run(`UPDATE sales_invoices SET debited=?, status=? WHERE id=?`, debited, settleStatus(round2(num(inv.total) + debited), inv.paid, inv.credited), inv.id);
+    run(`UPDATE sales_invoices SET debited=?, debit_withheld=?, status=? WHERE id=?`, after.debited, after.debit_withheld, settleStatus(grossOf(after), inv.paid, inv.credited), inv.id);
     setStatus(c.table, c.companyId, c.id, "Cancelled");
     return { message: "Debit note cancelled. Its ledger entries were reversed." };
   },

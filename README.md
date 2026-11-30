@@ -121,6 +121,14 @@ does not name the JSON field; we send `reason` and `reasonRemarks`. Confirm in t
   Confirm in the sandbox, especially for FED "in sales tax mode" goods, which the spec describes
   only briefly. POS sales do not add further tax or FED yet.
 
+**Sales tax withheld at source**: for customers who are withholding agents, set *Sales tax withheld by
+this customer (% of sales tax)* on the customer (e.g. 20 for one-fifth, 100 for all). Their invoices,
+debit and credit notes then show the withheld amount and **Customer pays** (total minus withheld).
+Only that net amount is charged to Receivables, and Sales Tax (Payable) is reduced by the withheld
+part, because the customer pays it to FBR. Each line reports it to FBR as `salesTaxWithheldAtSource`.
+It applies to sales tax only (not further tax, FED or extra tax). Keep the withholding certificates
+the customer gives you; matching them to the log is not automated yet.
+
 Tax is now set **per line** (defaults from the item), as FBR requires. Every call is
 logged on the invoice. Put FBR's official logo at `public/fbr-logo.png` to print it.
 
@@ -148,7 +156,7 @@ FBR invoice number.
 - **FBR digital invoicing** is built to the official spec but has **not been run
   against the real FBR gateway** (that needs your tax registration and token). It was
   tested against a local mock that follows the spec. Run FBR's sandbox scenarios first.
-  Not supported yet: sending credit notes to FBR, sales tax withheld at source, 3rd-schedule retail-price items, and sale types beyond standard, reduced,
+  Not supported yet: sending credit notes to FBR, 3rd-schedule retail-price items, and sale types beyond standard, reduced,
   exempt and zero-rated. Credit notes are recorded in the books only; report them to FBR as
   FBR requires (the spec limits credit notes to specific users).
 - **ZATCA** (Saudi Arabia) is not built.

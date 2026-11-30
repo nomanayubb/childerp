@@ -199,13 +199,17 @@ function applyReturnTerms(companyId: number, e: Entity, v: Row, lines: Row[]) {
 /** Sales documents that carry further tax, FED and extra tax. */
 export const SALES_TAX_DOCS = ["quotations", "sales_orders", "sales_invoices", "sales_debit_notes", "credit_notes"];
 
-/** Decides further tax per line (buyer registration + company rate + item exemption); cleans FED / extra tax rates. */
+/**
+ * Decides further tax per line (buyer registration + company rate + item exemption) and the share of
+ * sales tax the buyer withholds at source (from the customer); cleans FED / extra tax rates.
+ */
 function applySalesTaxes(companyId: number, v: Row, lines: Row[], existing: Row | null) {
   const invoiceId = v.invoice_id ?? existing?.invoice_id;
   const partyId = invoiceId
     ? get<Row>(`SELECT party_id FROM sales_invoices WHERE id=? AND company_id=?`, invoiceId, companyId)?.party_id
     : v.party_id ?? existing?.party_id;
-  const buyer = partyId ? get<Row>(`SELECT registration_type FROM customers WHERE id=? AND company_id=?`, partyId, companyId) : null;
+  const buyer = partyId ? get<Row>(`SELECT registration_type, st_withholding_percent FROM customers WHERE id=? AND company_id=?`, partyId, companyId) : null;
+  const withheld = Math.min(Math.max(num(buyer?.st_withholding_percent), 0), 100);
   const rate = num(get<Row>(`SELECT further_tax_percent FROM companies WHERE id=?`, companyId)?.further_tax_percent);
   const unregistered = buyer?.registration_type === "Unregistered";
   for (const l of lines) {
@@ -213,6 +217,7 @@ function applySalesTaxes(companyId: number, v: Row, lines: Row[], existing: Row 
     l.extra_percent = Math.max(num(l.extra_percent), 0);
     const item = l.item_id ? get<Row>(`SELECT no_further_tax FROM items WHERE id=? AND company_id=?`, l.item_id, companyId) : null;
     l.further_percent = furtherPercentFor(rate, unregistered, l, !!num(item?.no_further_tax));
+    l.withheld_percent = withheld;
   }
 }
 
@@ -234,6 +239,7 @@ function applyComputed(companyId: number, e: Entity, v: Row, lines: Row[], exist
       v.further_tax = t.further;
       v.fed_amount = t.fed;
       v.extra_tax = t.extra;
+      v.st_withheld = t.withheld;
     }
   }
   switch (e.key) {

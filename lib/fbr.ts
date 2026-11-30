@@ -126,7 +126,7 @@ export function buildPayload(companyId: number, invoiceId: number, doc: FbrDoc =
       valueSalesExcludingST: calc.net,
       fixedNotifiedValueOrRetailPrice: 0,
       salesTaxApplicable: calc.tax,
-      salesTaxWithheldAtSource: 0,
+      salesTaxWithheldAtSource: calc.withheld,
       extraTax: calc.extra,
       furtherTax: calc.further,
       sroScheduleNo: String(item.sro_schedule_no ?? "").trim(),

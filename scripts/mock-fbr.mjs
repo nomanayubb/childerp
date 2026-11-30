@@ -37,6 +37,7 @@ function validate(p, sandbox) {
     const allTax = Number(it.salesTaxApplicable) + Number(it.furtherTax || 0) + Number(it.extraTax || 0) + Number(it.fedPayable || 0);
     if (Math.abs(Number(it.valueSalesExcludingST) + allTax - Number(it.totalValues)) > 0.011) e.push(["0401", "Total value does not equal value + taxes."]);
     if (p.buyerRegistrationType === "Registered" && Number(it.furtherTax || 0) > 0) e.push(["0402", "Further tax is only for unregistered buyers."]);
+    if (Number(it.salesTaxWithheldAtSource || 0) > Number(it.salesTaxApplicable) + 0.001) e.push(["0403", "Sales tax withheld cannot exceed the sales tax."]);
     if (!it.uoM) e.push(["0099", "Provide UoM"]);
     return { itemSNo: String(i + 1), e };
   });

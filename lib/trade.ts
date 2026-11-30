@@ -13,10 +13,12 @@ export interface TradeLineInput {
   fed_percent?: unknown;      // Federal Excise Duty, % of the line's value
   extra_percent?: unknown;    // extra tax (specific goods), % of the line's value
   further_percent?: unknown;  // further tax on supplies to unregistered buyers, % of value
+  withheld_percent?: unknown; // sales tax withheld at source by the buyer, % of the line's sales tax
 }
-export interface TradeLineResult { amount: number; discount: number; net: number; tax: number; fed: number; extra: number; further: number }
+export interface TradeLineResult { amount: number; discount: number; net: number; tax: number; fed: number; extra: number; further: number; withheld: number }
 export interface TradeTotals {
   subtotal: number; discount: number; tax: number; fed: number; extra: number; further: number; total: number;
+  withheld: number; // sales tax the buyer keeps back and pays to FBR; the buyer pays total - withheld
   lines: TradeLineResult[];
 }
 
@@ -38,14 +40,16 @@ export function computeTrade(lines: TradeLineInput[], discountInput: unknown): T
       : 0;
     allocated = round2(allocated + share);
     const net = round2(amounts[i] - share);
+    const tax = pct(net, l.tax_percent);
     return {
-      amount: amounts[i], discount: share, net,
-      tax: pct(net, l.tax_percent), fed: pct(net, l.fed_percent), extra: pct(net, l.extra_percent), further: pct(net, l.further_percent),
+      amount: amounts[i], discount: share, net, tax,
+      fed: pct(net, l.fed_percent), extra: pct(net, l.extra_percent), further: pct(net, l.further_percent),
+      withheld: Math.min(pct(tax, l.withheld_percent), tax),
     };
   });
-  const sum = (k: "tax" | "fed" | "extra" | "further") => round2(out.reduce((s, l) => s + l[k], 0));
-  const tax = sum("tax"), fed = sum("fed"), extra = sum("extra"), further = sum("further");
-  return { subtotal, discount, tax, fed, extra, further, total: round2(subtotal - discount + tax + fed + extra + further), lines: out };
+  const sum = (k: "tax" | "fed" | "extra" | "further" | "withheld") => round2(out.reduce((s, l) => s + l[k], 0));
+  const tax = sum("tax"), fed = sum("fed"), extra = sum("extra"), further = sum("further"), withheld = sum("withheld");
+  return { subtotal, discount, tax, fed, extra, further, withheld, total: round2(subtotal - discount + tax + fed + extra + further), lines: out };
 }
 
 /**

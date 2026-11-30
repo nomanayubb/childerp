@@ -96,6 +96,10 @@ export default async function PrintDoc({ params }: { params: Promise<{ entity: s
         {Number(row.fed_amount) > 0 && <div className="flex justify-between"><dt>FED</dt><dd>{plain(row.fed_amount)}</dd></div>}
         {Number(row.extra_tax) > 0 && <div className="flex justify-between"><dt>Extra tax</dt><dd>{plain(row.extra_tax)}</dd></div>}
         <div className="flex justify-between border-t pt-1 text-base font-bold"><dt>Total ({company.currency})</dt><dd>{plain(row.total)}</dd></div>
+        {Number(row.st_withheld) > 0 && <>
+          <div className="flex justify-between"><dt>Sales tax withheld at source</dt><dd>− {plain(row.st_withheld)}</dd></div>
+          <div className="flex justify-between font-semibold"><dt>Amount payable</dt><dd>{plain(Number(row.total) - Number(row.st_withheld))}</dd></div>
+        </>}
       </dl>
 
       {row.notes && <p className="mt-6 text-sm text-slate-600">Notes: {row.notes}</p>}

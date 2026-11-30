@@ -12,7 +12,7 @@ export interface ItemPrice {
   fed_percent?: number; extra_percent?: number; no_further?: boolean;
 }
 /** Sales documents: the company's further-tax rate and which customers are unregistered. */
-export interface SalesTaxInfo { furtherRate: number; unregistered: number[] }
+export interface SalesTaxInfo { furtherRate: number; unregistered: number[]; withholding: Record<number, number> }
 
 interface Props {
   entity: Entity;
@@ -78,7 +78,11 @@ export default function EntityForm({ entity, row, lines, options, itemPrices, pr
   // Sales documents: further tax applies to taxable lines for unregistered buyers (the server re-checks on save).
   const unregistered = !!salesTax && salesTax.unregistered.includes(partyId);
   const taxedRows = salesTax
-    ? rows.map((r) => ({ ...r, further_percent: furtherPercentFor(salesTax.furtherRate, unregistered, r, !!itemPrices[Number(r.item_id)]?.no_further) }))
+    ? rows.map((r) => ({
+      ...r,
+      further_percent: furtherPercentFor(salesTax.furtherRate, unregistered, r, !!itemPrices[Number(r.item_id)]?.no_further),
+      withheld_percent: salesTax.withholding[partyId] ?? 0,
+    }))
     : rows;
   const trade = entity.trade ? computeTrade(taxedRows as any, effDiscount) : null;
   const debit = rows.reduce((s, r) => s + toNum(r.debit), 0);
@@ -155,6 +159,7 @@ export default function EntityForm({ entity, row, lines, options, itemPrices, pr
                             {f.type === "ref" ? (options[`l:${f.name}`]?.find((o) => o.id === Number(r[f.name]))?.label ?? "")
                               : f.name === "amount" && entity.trade ? money(lineAmount(r))
                               : f.name === "further_percent" ? String(taxedRows[i]?.further_percent ?? 0)
+                              : f.name === "withheld_percent" ? String(taxedRows[i]?.withheld_percent ?? 0)
                               : typeof r[f.name] === "number" ? money(r[f.name]) : r[f.name]}
                           </span>
                         ) : f.type === "ref" ? (
@@ -192,6 +197,10 @@ export default function EntityForm({ entity, row, lines, options, itemPrices, pr
               {trade.fed > 0 && <div className="flex justify-between"><dt>FED</dt><dd>{money(trade.fed)}</dd></div>}
               {trade.extra > 0 && <div className="flex justify-between"><dt>Extra tax</dt><dd>{money(trade.extra)}</dd></div>}
               <div className="flex justify-between border-t pt-1 text-base font-semibold"><dt>Total</dt><dd>{money(trade.total)}</dd></div>
+              {trade.withheld > 0 && <>
+                <div className="flex justify-between text-slate-600"><dt>Sales tax withheld by customer</dt><dd>− {money(trade.withheld)}</dd></div>
+                <div className="flex justify-between font-semibold"><dt>Customer pays</dt><dd>{money(trade.total - trade.withheld)}</dd></div>
+              </>}
             </dl>
           )}
           {entity.key === "journal_entries" && (

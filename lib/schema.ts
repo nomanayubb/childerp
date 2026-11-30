@@ -95,6 +95,7 @@ const salesTotals = (returnDoc = false): Field[] => [
   m("fed_amount", "FED", { readonly: true, default: 0 }),
   m("extra_tax", "Extra tax", { readonly: true, default: 0 }),
   m("total", "Total", { readonly: true, list: true }),
+  m("st_withheld", "Sales tax withheld by customer", { readonly: true, default: 0, help: "The customer pays this part of the sales tax to FBR directly, so they pay you the total minus this." }),
 ];
 
 const salesLines = (): Field[] => [
@@ -106,6 +107,7 @@ const salesLines = (): Field[] => [
   n("fed_percent", "FED %", { default: 0 }),
   n("extra_percent", "Extra tax %", { default: 0 }),
   n("further_percent", "Further tax %", { readonly: true, default: 0 }),
+  n("withheld_percent", "ST withheld %", { readonly: true, default: 0 }),
   m("amount", "Amount", { readonly: true }),
 ];
 
@@ -159,6 +161,10 @@ export const ENTITIES: Entity[] = [
       t("city", "City", { list: true }),
       ta("address", "Address"),
       m("credit_limit", "Credit limit", { default: 0 }),
+      n("st_withholding_percent", "Sales tax withheld by this customer (% of sales tax)", {
+        default: 0,
+        help: "For withholding agents (e.g. government departments) that keep back part of the sales tax and pay it to FBR themselves: 20 for one-fifth, 100 for all of it. 0 = none.",
+      }),
     ],
     labelSql: "name", searchFields: ["name", "phone", "ntn"], panel: "customer",
   },
@@ -328,6 +334,7 @@ export const ENTITIES: Entity[] = [
       m("paid", "Received", { readonly: true, default: 0, list: true }),
       m("credited", "Credit notes", { readonly: true, default: 0 }),
       m("debited", "Debit notes", { readonly: true, default: 0 }),
+      m("debit_withheld", "Sales tax withheld on debit notes", { hidden: true, default: 0 }),
       s("fbr_status", "FBR status", ["Not submitted", "Accepted", "Rejected"], { readonly: true, list: true }),
       t("fbr_invoice_no", "FBR invoice no. (IRN)", { readonly: true }),
       t("fbr_submitted_at", "FBR date", { readonly: true }),

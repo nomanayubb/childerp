@@ -260,7 +260,7 @@ function aging(docs: Row[], asOf: string, partyKey: string) {
   const rows = docs.map((d) => {
     const base = Date.parse(d.due_date || d.date);
     const days = Math.max(0, Math.floor((asOfMs - base) / 86400000));
-    const out = Math.max(r2(n(d.total) + n(d.debited) - n(d.paid) - n(d.credited)), 0);
+    const out = Math.max(r2(n(d.total) + n(d.debited) - n(d.st_withheld) - n(d.debit_withheld) - n(d.paid) - n(d.credited)), 0);
     const bucket = days === 0 ? "current" : days <= 30 ? "d30" : days <= 60 ? "d60" : days <= 90 ? "d90" : "d90p";
     return { party: d[partyKey], number: d.number, due_date: d.due_date || d.date, days, outstanding: out, current: 0, d30: 0, d60: 0, d90: 0, d90p: 0, [bucket]: out };
   });
@@ -278,7 +278,7 @@ const agingCols = (partyLabel: string): Col[] => [
 
 export function receivables(companyId: number, { to }: Range): Report {
   const docs = all<Row>(
-    `SELECT i.number, i.date, i.due_date, i.total, COALESCE(i.debited,0) debited, COALESCE(i.paid,0) paid, COALESCE(i.credited,0) credited, c.name customer
+    `SELECT i.number, i.date, i.due_date, i.total, COALESCE(i.debited,0) debited, COALESCE(i.st_withheld,0) st_withheld, COALESCE(i.debit_withheld,0) debit_withheld, COALESCE(i.paid,0) paid, COALESCE(i.credited,0) credited, c.name customer
        FROM sales_invoices i LEFT JOIN customers c ON c.id=i.party_id
       WHERE i.company_id=? AND i.status IN ('Posted','Partially Paid') ORDER BY COALESCE(i.due_date,i.date)`, companyId);
   const a = aging(docs, to, "customer");

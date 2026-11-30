@@ -14,6 +14,11 @@ npm run dev        # development: http://localhost:9500
 
 Production: `npm run build` then `npm start`.
 
+**Putting it online:** see [DEPLOY.md](DEPLOY.md). One server runs the app, daily backups and
+automatic HTTPS (`docker compose up -d --build`). Set `SIGNUP_CODE` so only your customers can
+create companies, and `FBR_ENC_KEY` to protect their FBR tokens. Sign-in is limited to 5 wrong
+passwords per account (30 per connection) per 15 minutes. `GET /api/health` reports status.
+
 Open the app and choose **Create an account** to set up your first company. A
 default chart of accounts and a "Main Warehouse" are created for you.
 

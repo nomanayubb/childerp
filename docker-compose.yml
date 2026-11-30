@@ -1,0 +1,45 @@
+# Child ERP on one server: the app, a daily backup job, and Caddy for HTTPS.
+# Usage (see DEPLOY.md):  cp .env.example .env  ->  edit .env  ->  docker compose up -d --build
+services:
+  app:
+    build: .
+    image: child-erp
+    restart: unless-stopped
+    env_file: .env
+    volumes:
+      - erp_data:/app/data
+    expose:
+      - "3000"
+
+  backup:
+    build: .
+    image: child-erp
+    restart: unless-stopped
+    env_file: .env
+    command: ["node", "scripts/backup.mjs", "--every-hours", "24"]
+    volumes:
+      - erp_data:/app/data
+    depends_on:
+      - app
+    healthcheck:
+      disable: true
+
+  caddy:
+    image: caddy:2
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+    environment:
+      DOMAIN: ${DOMAIN}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    depends_on:
+      - app
+
+volumes:
+  erp_data:
+  caddy_data:
+  caddy_config:

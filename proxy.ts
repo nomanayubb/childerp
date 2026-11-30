@@ -6,8 +6,8 @@ import type { NextRequest } from "next/server";
 export function proxy(request: NextRequest) {
   const { pathname } = request.nextUrl;
   const hasSession = request.cookies.has("erp_session");
-  const isAuthPage = pathname === "/login" || pathname === "/register";
-  if (!hasSession && !isAuthPage) return NextResponse.redirect(new URL("/login", request.url));
+  const isPublic = pathname === "/login" || pathname === "/register" || pathname === "/api/health";
+  if (!hasSession && !isPublic) return NextResponse.redirect(new URL("/login", request.url));
   return NextResponse.next();
 }
 

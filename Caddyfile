@@ -1,0 +1,15 @@
+# Caddy gets and renews a free HTTPS certificate for your domain automatically.
+{$DOMAIN} {
+	encode gzip
+	reverse_proxy app:3000 {
+		# The app uses this to limit password guessing per visitor; never trust a value sent by the browser.
+		header_up X-Real-IP {remote_host}
+	}
+	header {
+		Strict-Transport-Security "max-age=31536000"
+		X-Content-Type-Options "nosniff"
+		X-Frame-Options "SAMEORIGIN"
+		Referrer-Policy "strict-origin-when-cross-origin"
+		-Server
+	}
+}

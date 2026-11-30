@@ -1,0 +1,12 @@
+node_modules
+.next
+data
+tmp
+.npm-cache
+docs
+.git
+.env
+.env.*
+!.env.example
+*.log
+.claude

@@ -28,7 +28,8 @@ export default async function Dashboard({ searchParams }: { searchParams: Promis
   const salesMonth = monthSales(month);
   const receivable = n(get(`SELECT SUM(${open}) v FROM sales_invoices WHERE company_id=? AND status IN ('Posted','Partially Paid')`, c)?.v);
   const overdue = n(get(`SELECT SUM(${open}) v FROM sales_invoices WHERE company_id=? AND status IN ('Posted','Partially Paid') AND COALESCE(due_date,date) < ?`, c, today)?.v);
-  const payable = n(get(`SELECT SUM(${open}) v FROM purchase_bills WHERE company_id=? AND status IN ('Posted','Partially Paid')`, c)?.v);
+  // Bills have no debit notes or withholding columns, so they use the plain formula.
+  const payable = n(get(`SELECT SUM(MAX(total-COALESCE(paid,0)-COALESCE(credited,0),0)) v FROM purchase_bills WHERE company_id=? AND status IN ('Posted','Partially Paid')`, c)?.v);
   const cash = n(get(`SELECT SUM(l.debit-l.credit) v FROM journal_entries_lines l JOIN journal_entries j ON j.id=l.doc_id JOIN accounts a ON a.id=l.account_id WHERE j.company_id=? AND j.status='Posted' AND a.code IN ('1000','1010')`, c)?.v);
   const stockValue = n(get(`SELECT SUM(m.qty*i.avg_cost) v FROM stock_moves m JOIN items i ON i.id=m.item_id WHERE m.company_id=?`, c)?.v);
   const openLeads = n(get(`SELECT COUNT(*) v FROM leads WHERE company_id=? AND status NOT IN ('Won','Lost')`, c)?.v);

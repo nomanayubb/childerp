@@ -2,6 +2,8 @@
 
 import { redirect } from "next/navigation";
 import { revalidatePath } from "next/cache";
+import { createHash, timingSafeEqual } from "node:crypto";
+import { blockedFor, clearLimit, clientIp, hit } from "./ratelimit";
 import {
   AccessDenied, assertEntity, assertModule, createCompanyWithAdmin, endSession, getSession, hashPassword, requireAdmin, requireSession,
   startSession, verifyPassword, type Session,
@@ -19,6 +21,13 @@ import { posCheckout, postAssetAcquisition, runAction, runListAction, type PosLi
 export interface FormState { error?: string; message?: string; values?: Record<string, string> }
 
 const msgOf = (err: unknown) => (err instanceof Error ? err.message : "Something went wrong.");
+
+/** Constant-time comparison (for the sign-up code). */
+function sameText(a: string, b: string): boolean {
+  const x = createHash("sha256").update(a).digest();
+  const y = createHash("sha256").update(b).digest();
+  return timingSafeEqual(x, y);
+}
 const enc = encodeURIComponent;
 const who = (s: Session) => ({ userId: s.userId, name: s.name });
 
@@ -30,15 +39,25 @@ function auditDenied(s: Session, err: unknown, entity?: string | null, recordId?
 }
 
 // ---------------------------------------------------------------- auth
+const FIFTEEN_MIN = 15 * 60_000;
+const ONE_HOUR = 60 * 60_000;
+
 export async function login(_prev: FormState, fd: FormData): Promise<FormState> {
   const email = String(fd.get("email") ?? "").trim().toLowerCase();
   const password = String(fd.get("password") ?? "");
+  // Password-guessing protection: 5 wrong tries per account and 30 per IP address in 15 minutes.
+  const ip = await clientIp();
+  const wait = Math.max(blockedFor(`login:email:${email}`, 5, FIFTEEN_MIN), blockedFor(`login:ip:${ip}`, 30, FIFTEEN_MIN));
+  if (wait) return { error: `Too many wrong attempts. Try again in ${wait} minute${wait === 1 ? "" : "s"}.`, values: { email } };
   const u = get<any>(`SELECT id, company_id, name, password_hash, active FROM users WHERE email=?`, email);
   if (!u || !verifyPassword(password, u.password_hash)) {
+    hit(`login:email:${email}`, FIFTEEN_MIN);
+    hit(`login:ip:${ip}`, FIFTEEN_MIN);
     // Failed attempts on a real account are logged for that company (unknown emails belong to no company).
-    if (u) audit({ companyId: u.company_id, user: { userId: u.id, name: u.name }, kind: "login_failed", summary: "Failed sign-in (wrong password)", details: email });
+    if (u) audit({ companyId: u.company_id, user: { userId: u.id, name: u.name }, kind: "login_failed", summary: "Failed sign-in (wrong password)", details: `${email} from ${ip}` });
     return { error: "Wrong email or password.", values: { email } };
   }
+  clearLimit(`login:email:${email}`);
   if (!u.active) {
     audit({ companyId: u.company_id, user: { userId: u.id, name: u.name }, kind: "login_failed", summary: "Sign-in refused (account disabled)", details: email });
     return { error: "This account has been disabled. Ask your administrator.", values: { email } };
@@ -54,6 +73,15 @@ export async function register(_prev: FormState, fd: FormData): Promise<FormStat
     email: String(fd.get("email") ?? ""), password: String(fd.get("password") ?? ""),
   };
   const keep = { company: v.company, name: v.name, email: v.email };
+  // On a public server set SIGNUP_CODE so only people you give the code to can create a company.
+  const required = process.env.SIGNUP_CODE ?? "";
+  if (required && !sameText(String(fd.get("code") ?? "").trim(), required)) {
+    return { error: "That sign-up code is not right. Ask the software provider for your code.", values: keep };
+  }
+  const ip = await clientIp();
+  const wait = blockedFor(`register:ip:${ip}`, 5, ONE_HOUR);
+  if (wait) return { error: `Too many sign-ups from this connection. Try again in ${wait} minutes.`, values: keep };
+  hit(`register:ip:${ip}`, ONE_HOUR);
   if (!v.company.trim() || !v.name.trim()) return { error: "Company and your name are required.", values: keep };
   if (!/^\S+@\S+\.\S+$/.test(v.email)) return { error: "Enter a valid email.", values: keep };
   if (v.password.length < 8) return { error: "Password must be at least 8 characters.", values: keep };

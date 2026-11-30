@@ -40,7 +40,7 @@ export function LoginForm() {
   );
 }
 
-export function RegisterForm() {
+export function RegisterForm({ needsCode = false }: { needsCode?: boolean }) {
   const [state, action, pending] = useActionState(register, init);
   const v = state.values ?? {};
   return (
@@ -55,6 +55,11 @@ export function RegisterForm() {
           <input id="email" name="email" type="email" required autoComplete="username" defaultValue={v.email} className="input" /></div>
         <div><label className="label" htmlFor="password">Password (min 8 characters)</label>
           <input id="password" name="password" type="password" required minLength={8} autoComplete="new-password" className="input" /></div>
+        {needsCode && (
+          <div><label className="label" htmlFor="code">Sign-up code</label>
+            <input id="code" name="code" required autoComplete="off" className="input" />
+            <p className="mt-1 text-xs text-slate-500">Given to you by your software provider.</p></div>
+        )}
         <button disabled={pending} className="btn btn-primary w-full">{pending ? "Creating…" : "Create company"}</button>
       </form>
       <p className="mt-4 text-center text-sm text-slate-500">

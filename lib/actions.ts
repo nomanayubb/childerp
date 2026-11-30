@@ -9,6 +9,7 @@ import {
 import { get, run, tx } from "./db";
 import { deleteRow, entityOrThrow, getRow, saveRow } from "./crud";
 import { audit, describeRecord, diffRecord, recordLabel } from "./audit";
+import { setTicks } from "./bankrec";
 import { callFbr, isFbrDoc, testConnection, type FbrDoc } from "./fbr";
 import { encryptSecret } from "./secret";
 import { FBR_PROVINCES, FBR_SCENARIOS, entityMap } from "./schema";
@@ -189,6 +190,28 @@ export async function doListAction(fd: FormData) {
     target = `/e/${key}?error=${enc(msgOf(err))}`;
   }
   revalidatePath("/", "layout");
+  redirect(target);
+}
+
+// ---------------------------------------------------- Bank reconciliation
+export async function saveBankTicks(fd: FormData) {
+  const s = await requireSession();
+  const id = Number(fd.get("__id"));
+  let target = `/e/bank_reconciliations/${id}?msg=${enc("Ticks saved.")}`;
+  try {
+    assertEntity(s, "bank_reconciliations", "edit");
+    const ids = fd.getAll("line").map((v) => Number(v)).filter((v) => Number.isInteger(v) && v > 0);
+    setTicks(s.companyId, id, ids);
+    const rec = get<{ number: string; difference: number }>(`SELECT number, difference FROM bank_reconciliations WHERE id=? AND company_id=?`, id, s.companyId);
+    audit({
+      companyId: s.companyId, user: who(s), kind: "update", summary: "Ticked bank items", entity: "bank_reconciliations", recordId: id,
+      label: rec?.number, details: `${ids.length} item(s) ticked; difference now ${Number(rec?.difference ?? 0).toFixed(2)}`,
+    });
+  } catch (err) {
+    auditDenied(s, err, "bank_reconciliations", id);
+    target = `/e/bank_reconciliations/${id}?error=${enc(msgOf(err))}`;
+  }
+  revalidatePath(`/e/bank_reconciliations/${id}`);
   redirect(target);
 }
 

@@ -4,6 +4,8 @@ import { plain } from "@/lib/format";
 import { num } from "@/lib/crud";
 import { buildPayload, fbrLog, fbrSettings, isFbrDoc } from "@/lib/fbr";
 import { fbrSend } from "@/lib/actions";
+import { bankLines, reconciliationStatement } from "@/lib/bankrec";
+import BankTickForm from "@/components/BankTickForm";
 
 type Row = Record<string, any>;
 
@@ -62,6 +64,38 @@ export default function Panel({ kind, companyId, row, canAct = true, entity = "s
             <tbody>{log.map((l) => <tr key={l.id}><td>{l.created_at}</td><td>{l.action}</td><td>{l.env}</td><td>{l.http_status ?? "—"}</td><td className={l.ok ? "text-teal-700" : "text-red-700"}>{l.message}</td></tr>)}</tbody></table>
         )}
       </Box>
+    );
+  }
+  if (kind === "bankrec") {
+    const lines = bankLines(companyId, row.id);
+    const st = reconciliationStatement(companyId, row.id);
+    const editable = canAct && row.status === "Draft";
+    return (
+      <>
+        <Box title={row.status === "Draft" ? "Tick the items that appear on your bank statement" : "Items cleared on this statement"}>
+          <BankTickForm recId={row.id} lines={row.status === "Draft" ? lines : lines.filter((l) => l.ticked)}
+            opening={num(row.opening_balance)} statement={num(row.statement_balance)} editable={editable} />
+          {row.status === "Draft" && <p className="mt-3 text-xs text-slate-500">
+            Missing bank charges, profit or direct debits? Record them first (a manual journal entry to this account), then tick them here.
+            Save your ticks, then press Complete reconciliation when the difference is 0.
+          </p>}
+        </Box>
+        {st && (
+          <Box title={`Bank reconciliation statement as of ${row.statement_date}`}>
+            <table className="tbl max-w-xl">
+              <tbody>
+                <tr><td>Balance as per books</td><td className="text-right tabular-nums">{plain(st.book)}</td></tr>
+                <tr><td>Less: deposits not yet shown by the bank</td><td className="text-right tabular-nums">− {plain(st.inTransit)}</td></tr>
+                <tr><td>Add: payments / cheques not yet presented</td><td className="text-right tabular-nums">+ {plain(st.unpresented)}</td></tr>
+                <tr className="font-semibold"><td>Balance as per bank (calculated)</td><td className="text-right tabular-nums">{plain(st.perBank)}</td></tr>
+                <tr><td>Balance on the bank statement</td><td className="text-right tabular-nums">{plain(st.statement)}</td></tr>
+                <tr className={Math.abs(st.difference) < 0.005 ? "text-teal-700" : "text-red-600"}><td>Unexplained difference</td><td className="text-right tabular-nums">{plain(st.difference)}</td></tr>
+              </tbody>
+            </table>
+            <p className="mt-2 text-xs text-slate-500">Based on saved ticks.</p>
+          </Box>
+        )}
+      </>
     );
   }
   if (kind === "customer") {

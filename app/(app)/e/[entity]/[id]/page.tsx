@@ -106,7 +106,7 @@ export default async function EntityDetail({ params, searchParams }: { params: P
         </section>
       )}
 
-      {e.panel && <Panel kind={e.panel} companyId={s.companyId} row={row} canAct={canEntity(s, e, "full")} entity={e.key} />}
+      {e.panel && <Panel kind={e.panel} companyId={s.companyId} row={row} canAct={canEntity(s, e, e.key === "bank_reconciliations" ? "edit" : "full")} entity={e.key} />}
 
       {history.length > 0 && (
         <details className="card">

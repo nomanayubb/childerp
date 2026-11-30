@@ -79,6 +79,20 @@ FBR spellings: item sale types now use FBR's exact text ("Goods at standard rate
   prepare a refund, but only *Full* POS access can post it. Refunds can be cancelled.
 - Returns, credit notes and refunds always take their share of the original discount automatically.
 
+## Bank reconciliation
+
+**Financial Management → Bank Reconciliation → New**: choose the bank (or cash) account, the
+statement date and the closing balance on the bank statement. The page lists every posted
+receipt and payment on that account up to that date that is not yet reconciled; tick the ones
+on the statement (Tick all / Untick all help), **Save ticks**, and watch the difference.
+Missing bank charges, profit or direct debits: post a manual journal to the account, then tick
+it. **Complete reconciliation** only works when the difference is 0. The page also shows the
+reconciliation statement (balance per books − deposits not yet on the statement + unpresented
+cheques = balance per bank). Cleared items are remembered, so next month starts from the last
+reconciled balance with only the open items. Rules: one open reconciliation per account; dates
+must move forward; only the latest one can be reopened; deleting a draft releases its ticks.
+Not yet: importing a bank statement file to tick items automatically.
+
 ## Users and permissions
 
 **Settings → Users and permissions** (administrators only):

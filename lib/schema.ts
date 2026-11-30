@@ -595,6 +595,27 @@ export const ENTITIES: Entity[] = [
     labelSql: "number", sort: "id DESC",
   },
   {
+    key: "bank_reconciliations", module: "accounting", label: "Bank reconciliation", plural: "Bank Reconciliation",
+    numbered: "BR", lock: ["Completed"],
+    fields: [
+      t("number", "Number", { readonly: true, list: true }),
+      r("account_id", "Bank / cash account", "accounts", { required: true, list: true, refWhere: "type='Asset'", help: "Usually 1010 Bank Account. Add one account per bank under Chart of Accounts if you have several." }),
+      d("statement_date", "Statement date", { required: true, list: true }),
+      m("statement_balance", "Closing balance on the bank statement", { required: true, list: true, help: "Overdrawn? Enter it as a negative number." }),
+      m("opening_balance", "Last reconciled balance", { readonly: true, default: 0 }),
+      m("cleared_balance", "Cleared balance", { readonly: true, default: 0 }),
+      m("difference", "Difference", { readonly: true, default: 0, list: true }),
+      status(["Draft", "Completed"]),
+      ta("notes", "Notes"),
+    ],
+    panel: "bankrec",
+    actions: [
+      { key: "complete", label: "Complete reconciliation", from: ["Draft"], style: "primary", level: "edit", confirm: "Complete this reconciliation? The ticked items are marked as cleared." },
+      { key: "reopen", label: "Reopen", from: ["Completed"], style: "danger", confirm: "Reopen this reconciliation so its ticks can be changed?" },
+    ],
+    labelSql: "number", sort: "statement_date DESC, id DESC",
+  },
+  {
     key: "budgets", module: "accounting", label: "Budget", plural: "Budget Management",
     fields: [
       t("period", "Month (YYYY-MM)", { required: true, list: true, help: "e.g. 2026-11" }),

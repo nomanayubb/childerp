@@ -1,6 +1,7 @@
 import { all, get, run, tx, nextNumber } from "./db";
 import { entityMap, tableOf, type Entity, type Field } from "./schema";
 import { computeTrade, furtherPercentFor } from "./trade";
+import { clearTicks, refreshBankRec } from "./bankrec";
 
 type Row = Record<string, any>;
 const round2 = (n: number) => Math.round((n + Number.EPSILON) * 100) / 100;
@@ -161,6 +162,8 @@ export function saveRow(companyId: number, e: Entity, id: number | null, input: 
       }
     }
 
+    if (e.key === "bank_reconciliations") refreshBankRec(companyId, docId!);
+
     if (e.lines && !e.linesReadonly) {
       run(`DELETE FROM "${table}_lines" WHERE doc_id=?`, docId);
       for (const line of lines) {
@@ -270,6 +273,20 @@ function applyComputed(companyId: number, e: Entity, v: Row, lines: Row[], exist
       if (!v.warehouse_id) v.warehouse_id = src?.warehouse_id ?? null;
       break;
     }
+    case "bank_reconciliations": {
+      // One open (draft) reconciliation per account at a time, and never before the last completed one.
+      const other = get<Row>(
+        `SELECT number FROM bank_reconciliations WHERE company_id=? AND account_id=? AND status='Draft' AND id<>?`,
+        companyId, v.account_id, existing?.id ?? 0,
+      );
+      if (other) throw new Error(`Reconciliation ${other.number} for this account is still open. Complete or delete it first.`);
+      const last = get<Row>(
+        `SELECT MAX(statement_date) d FROM bank_reconciliations WHERE company_id=? AND account_id=? AND status='Completed' AND id<>?`,
+        companyId, v.account_id, existing?.id ?? 0,
+      );
+      if (last?.d && String(v.statement_date) <= String(last.d)) throw new Error(`The statement date must be after the last completed reconciliation (${last.d}).`);
+      break;
+    }
     case "sales_debit_notes": {
       const inv = get<Row>(`SELECT party_id FROM sales_invoices WHERE id=? AND company_id=?`, v.invoice_id, companyId);
       v.party_id = inv?.party_id ?? null;
@@ -343,6 +360,7 @@ export function deleteRow(companyId: number, e: Entity, id: number) {
       throw new Error("Cannot delete: stock movements exist for this record.");
     }
     if (e.lines) run(`DELETE FROM "${table}_lines" WHERE doc_id=?`, id);
+    if (e.key === "bank_reconciliations") clearTicks(id);
     run(`DELETE FROM "${table}" WHERE id=? AND company_id=?`, id, companyId);
   });
 }

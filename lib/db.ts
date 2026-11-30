@@ -25,6 +25,8 @@ const EXTRA: Record<string, [string, string][]> = {
   sales_invoices: [["ref_doc", "TEXT"]],
   purchase_orders: [["ref_doc", "TEXT"]],
   purchase_bills: [["ref_doc", "TEXT"]],
+  // The bank reconciliation that cleared this ledger line (NULL = not yet on a statement).
+  journal_entries_lines: [["reconciled_id", "INTEGER"]],
 };
 
 const CORE_SQL = `
@@ -142,12 +144,13 @@ function syncSchema(db: DatabaseSync) {
       const lt = `${table}_lines`;
       ensureTable(
         lt,
-        e.lines.map((f) => [f.name, sqlType(f)] as [string, string]),
+        [...e.lines.map((f) => [f.name, sqlType(f)] as [string, string]), ...(EXTRA[lt] ?? [])],
         `id INTEGER PRIMARY KEY AUTOINCREMENT, doc_id INTEGER NOT NULL`,
       );
       db.exec(`CREATE INDEX IF NOT EXISTS "idx_${lt}_doc" ON "${lt}" (doc_id)`);
     }
   }
+  db.exec(`CREATE INDEX IF NOT EXISTS idx_jel_account ON journal_entries_lines (account_id, reconciled_id)`);
 
   // Bring older values in line with FBR's official spellings (harmless when already correct).
   for (const official of FBR_SALE_TYPES) {

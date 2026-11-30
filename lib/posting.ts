@@ -5,6 +5,7 @@ import { entityOrThrow, getRow, num, SALES_TAX_DOCS } from "./crud";
 import { tableOf, actionApplies } from "./schema";
 import { computeTrade, type TradeLineInput } from "./trade";
 import { today } from "./format";
+import { refreshBankRec } from "./bankrec";
 
 type Row = Record<string, any>;
 const round2 = (n: number) => Math.round((n + Number.EPSILON) * 100) / 100;
@@ -836,6 +837,25 @@ const HANDLERS: Record<string, Handler> = {
     if (c.lines.some((l) => !l.account_id)) throw new Error("Every line needs an account.");
     run(`UPDATE journal_entries SET status='Posted', total_debit=?, source='Manual' WHERE id=?`, dr, c.id);
     return { message: "Journal posted." };
+  },
+  "bank_reconciliations.complete": (c) => {
+    refreshBankRec(c.companyId, c.id);
+    const rec = get<Row>(`SELECT * FROM bank_reconciliations WHERE id=? AND company_id=?`, c.id, c.companyId)!;
+    if (Math.abs(num(rec.difference)) > 0.005) {
+      throw new Error(`The cleared balance (${plainAmt(num(rec.cleared_balance))}) does not match the statement (${plainAmt(num(rec.statement_balance))}): difference ${plainAmt(num(rec.difference))}. Tick or untick items, or record missing bank charges/profit first.`);
+    }
+    setStatus(c.table, c.companyId, c.id, "Completed");
+    return { message: `Reconciliation ${rec.number} completed. Cleared balance ${plainAmt(num(rec.cleared_balance))} agrees with the bank statement.` };
+  },
+  "bank_reconciliations.reopen": (c) => {
+    const later = get<Row>(
+      `SELECT number FROM bank_reconciliations WHERE company_id=? AND account_id=? AND id<>? AND (status='Draft' OR statement_date>?)`,
+      c.companyId, c.row.account_id, c.id, c.row.statement_date,
+    );
+    if (later) throw new Error(`Reconciliation ${later.number} comes after this one. Only the latest reconciliation can be reopened.`);
+    setStatus(c.table, c.companyId, c.id, "Draft");
+    refreshBankRec(c.companyId, c.id);
+    return { message: "Reopened. You can change the ticks and complete it again." };
   },
   "journal_entries.reverse": (c) => {
     if (c.row.source !== "Manual") throw new Error("Only manual entries can be reversed here. Cancel the source document instead.");

@@ -1,4 +1,5 @@
 import { all, get } from "./db";
+import { irisPurchases, irisSales } from "./iris";
 
 type Row = Record<string, any>;
 const n = (v: unknown) => { const x = Number(v); return Number.isFinite(x) ? x : 0; };
@@ -6,7 +7,14 @@ const r2 = (v: number) => Math.round((v + Number.EPSILON) * 100) / 100;
 
 export interface Col { key: string; label: string; kind?: "money" | "num" | "text" }
 export interface Section { heading?: string; columns: Col[]; rows: Row[]; footer?: Row }
-export interface Report { title: string; summary?: { label: string; value: number | string; kind?: "money" | "text"; tone?: "good" | "bad" }[]; sections: Section[]; note?: string }
+export interface Report {
+  title: string;
+  summary?: { label: string; value: number | string; kind?: "money" | "text"; tone?: "good" | "bad" }[];
+  sections: Section[];
+  note?: string;
+  /** Sales tax return only: IRIS export downloads and anything IRIS would reject. */
+  iris?: { salesUrl: string; purchasesUrl: string; salesLines: number; purchaseLines: number; problems: string[] };
+}
 export interface Range { from: string; to: string }
 
 const M = (key: string, label: string): Col => ({ key, label, kind: "money" });
@@ -395,8 +403,17 @@ export function salesTaxReturn(companyId: number, { from, to }: Range): Report {
     { line: `Ledger check: FED Payable moved ${r2(ledgerFed).toFixed(2)} — ${fedOk ? "matches" : `DIFFERS by ${r2(ledgerFed - out.fed).toFixed(2)}`}`, amount: ledgerFed },
   ];
 
+  const irisS = irisSales(companyId, from, to);
+  const irisP = irisPurchases(companyId, from, to);
+  const qs = `from=${from}&to=${to}`;
+
   return {
     title: `Sales Tax Return ${from} to ${to}`,
+    iris: {
+      salesUrl: `/api/iris/sales?${qs}`, purchasesUrl: `/api/iris/purchases?${qs}`,
+      salesLines: irisS.rows.length, purchaseLines: irisP.rows.length,
+      problems: [...new Set([...irisS.problems, ...irisP.problems])],
+    },
     summary: [
       { label: "Output tax (incl. further & extra)", value: r2(out.st + out.further + out.extra), kind: "money" },
       { label: "Input tax", value: inp.st, kind: "money" },

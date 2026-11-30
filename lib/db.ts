@@ -1,7 +1,7 @@
 import { DatabaseSync } from "node:sqlite";
 import fs from "node:fs";
 import path from "node:path";
-import { ENTITIES, tableOf, type Field } from "./schema";
+import { ENTITIES, FBR_SALE_TYPES, tableOf, type Field } from "./schema";
 
 // Database lives inside the project folder: <project>/data/erp.db
 const DATA_DIR = path.join(process.cwd(), "data");
@@ -148,6 +148,16 @@ function syncSchema(db: DatabaseSync) {
       db.exec(`CREATE INDEX IF NOT EXISTS "idx_${lt}_doc" ON "${lt}" (doc_id)`);
     }
   }
+
+  // Bring older values in line with FBR's official spellings (harmless when already correct).
+  for (const official of FBR_SALE_TYPES) {
+    db.prepare(`UPDATE items SET fbr_sale_type=? WHERE lower(fbr_sale_type)=lower(?) AND fbr_sale_type<>?`).run(official, official, official);
+  }
+  const oldReasons: [string, string][] = [
+    ["Price increase / undercharged", "Change in value of supply"], ["Additional charges", "Change in value of supply"],
+    ["Quantity under-invoiced", "Change in value of supply"], ["Tax rate correction", "Change in amount of tax"],
+  ];
+  for (const [from, to] of oldReasons) db.prepare(`UPDATE sales_debit_notes SET reason=? WHERE reason=?`).run(to, from);
 }
 
 export function db(): DatabaseSync {

@@ -45,6 +45,21 @@ notes, POS by day, with buyer NTN, registration, FBR number and every tax) and a
 FED (2110) ledger accounts. These are working papers to help you file on IRIS; input tax is listed
 as recorded and admissibility is not checked.
 
+**IRIS import files** (on the Sales Tax Return page): CSV rows in the exact column order of FBR's
+own *Sales Invoice Template* (v1.0.44, Annex-C: invoices, debit notes, credit notes) and *Purchase
+Invoice Template* (v1.0.29, Annex-A: bills, purchase returns as supplier credit notes), one row
+per line, with FBR's spellings for sale types, provinces, document types and reasons. Steps:
+download the templates from https://e.fbr.gov.pk/SOP/IRIS/help/index.html, paste the CSV rows at
+A7, fill in registration no. and tax period, press the template's **Validate** button (it stamps
+the control code IRIS checks), then import in IRIS → Invoice Management → Sales Ledger. The page
+lists anything IRIS would reject first (missing HS code, NTN, province, "standard rate" items
+at 0% tax...). Not included: POS sales and FED in excise mode. Invoices already sent through
+digital invoicing are normally in IRIS already; import only what is missing. Vendors now have
+province and registration fields for the purchase file.
+
+FBR spellings: item sale types now use FBR's exact text ("Goods at standard rate (default)",
+"Exempt goods"); older values are converted automatically. Debit note reasons use FBR's list.
+
 ## Returns, credit notes and corrections
 
 - **Customer returns or price reductions:** open the posted invoice → **Create credit note**. It is
@@ -144,8 +159,7 @@ Local test without credentials: `node scripts/dev-with-mock.mjs` runs the app on
 against a mock gateway (token `MOCK-TOKEN-1234567890`), using a separate database
 (`data/test.db`) so your real data is untouched. Testing only.
 
-Unconfirmed details to verify in the sandbox: the spec's sample is inconsistent on
-sale-type capitalisation, whether `valueSalesExcludingST` is before or after discount (we
+Unconfirmed details to verify in the sandbox: whether `valueSalesExcludingST` is before or after discount (we
 send it after, with the discount shown separately), and exact province spellings (Test
 connection prints FBR's list). The spec does not say what the QR encodes; we encode the
 FBR invoice number.

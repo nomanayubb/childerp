@@ -523,7 +523,7 @@ const HANDLERS: Record<string, Handler> = {
     const id = run(
       `INSERT INTO sales_debit_notes (company_id, number, invoice_id, party_id, date, reason, status, subtotal, discount, tax_amount, total, fbr_status)
        VALUES (?,?,?,?,?,?,'Draft',0,0,0,0,'Not submitted')`,
-      c.companyId, number, c.id, c.row.party_id, today(), "Price increase / undercharged",
+      c.companyId, number, c.id, c.row.party_id, today(), "Change in value of supply",
     ).id;
     for (const l of c.lines) {
       run(

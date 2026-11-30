@@ -129,8 +129,11 @@ const tradeLines = (): Field[] => [
 ];
 
 // FBR reference values (Technical Specification for DI API v1.12).
-export const FBR_PROVINCES = ["", "PUNJAB", "SINDH", "KHYBER PAKHTUNKHWA", "BALOCHISTAN", "CAPITAL TERRITORY", "AZAD JAMMU AND KASHMIR", "GILGIT BALTISTAN"];
-export const FBR_SALE_TYPES = ["Goods at Standard Rate (default)", "Goods at Reduced Rate", "Exempt Goods", "Goods at zero-rate"];
+// Spellings follow FBR's own reference lists (IRIS sales invoice template v1.0.44 and the DI spec sample).
+export const FBR_PROVINCES = ["", "PUNJAB", "SINDH", "KHYBER PAKHTUNKHWA", "BALOCHISTAN", "CAPITAL TERRITORY", "AZAD JAMMU AND KASHMIR", "GILGIT BALTISTAN", "FATA/PATA"];
+export const FBR_SALE_TYPES = ["Goods at standard rate (default)", "Goods at Reduced Rate", "Exempt goods", "Goods at zero-rate"];
+/** FBR's reasons for debit and credit notes (IRIS reference list). */
+export const FBR_NOTE_REASONS = ["Change in value of supply", "Change in amount of tax", "Return of goods", "Cancellation of supply", "Change in nature of supply", "Others"];
 export const FBR_SCENARIOS = ["SN001", "SN002", "SN005", "SN006", "SN007", "SN026", "SN027", "SN028"];
 
 export const MODULES: { key: string; label: string; icon: string; desc: string }[] = [
@@ -360,7 +363,7 @@ export const ENTITIES: Entity[] = [
       r("invoice_id", "Against invoice", "sales_invoices", { required: true, list: true, refWhere: "status IN ('Posted','Partially Paid','Paid')" }),
       r("party_id", "Customer", "customers", { readonly: true, list: true }),
       d("date", "Date", { required: true, list: true }),
-      s("reason", "Reason", ["Price increase / undercharged", "Additional charges", "Quantity under-invoiced", "Tax rate correction", "Others"], { list: true, help: "Required by FBR. Choose Others and fill in the remarks if none fits." }),
+      s("reason", "Reason", FBR_NOTE_REASONS, { list: true, help: "FBR's list of reasons. E.g. undercharged price or extra charges = Change in value of supply. Choose Others and fill in the remarks if none fits." }),
       t("reason_remarks", "Reason remarks", { help: "Required by FBR when the reason is Others." }),
       status(["Draft", "Posted", "Cancelled"]),
       ...salesTotals(),
@@ -431,6 +434,8 @@ export const ENTITIES: Entity[] = [
       phone("phone", "Phone", { list: true }),
       { name: "email", label: "Email", type: "email" },
       t("ntn", "NTN / Tax ID", { list: true }),
+      s("registration_type", "Sales tax registration", ["Registered", "Unregistered"], { help: "Used in the IRIS purchase export." }),
+      s("province", "Province", FBR_PROVINCES, { help: "Supplier's province, used in the IRIS purchase export." }),
       t("city", "City", { list: true }),
       ta("address", "Address"),
     ],

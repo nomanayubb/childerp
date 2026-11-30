@@ -66,6 +66,32 @@ export default async function ReportPage({ params, searchParams }: { params: Pro
 
       {data.note && <p className="rounded-md bg-amber-50 p-3 text-sm text-amber-800">{data.note}</p>}
 
+      {data.iris && (
+        <section className="card space-y-3 p-5 print:hidden">
+          <h2 className="font-semibold">IRIS import files</h2>
+          <div className="flex flex-wrap gap-2">
+            <a className="btn btn-primary" href={data.iris.salesUrl}>⬇ Sales invoices (Annex-C) · {data.iris.salesLines} line(s)</a>
+            <a className="btn" href={data.iris.purchasesUrl}>⬇ Purchase invoices (Annex-A) · {data.iris.purchaseLines} line(s)</a>
+          </div>
+          <ol className="list-decimal space-y-1 pl-5 text-sm text-slate-700">
+            <li>Download FBR&apos;s templates from the <a className="text-teal-700 underline" href="https://e.fbr.gov.pk/SOP/IRIS/help/index.html" target="_blank" rel="noreferrer">IRIS help page</a> (&quot;Sales Invoice Template&quot; and &quot;Purchase Invoice Template&quot;).</li>
+            <li>Open the CSV in Excel, copy the rows below the heading row and paste them into the template starting at cell A7. Fill in your registration no. and tax period at the top.</li>
+            <li>Press the template&apos;s <strong>Validate</strong> button and fix anything it marks, then in IRIS go to Invoice Management → Sales Ledger, choose the file and Import, then Validate.</li>
+          </ol>
+          <p className="text-xs text-slate-500">
+            Invoices you already submitted through FBR digital invoicing are normally in IRIS already; import only what is missing. POS sales are not included
+            (retailers integrated with FBR&apos;s POS system report them there). FED charged in excise mode is not part of these templates.
+          </p>
+          {data.iris.problems.length > 0 && (
+            <div className="rounded bg-amber-50 p-3 text-sm text-amber-900">
+              <div className="mb-1 font-medium">Fix these first, or IRIS will reject the rows:</div>
+              <ul className="list-disc pl-5">{data.iris.problems.slice(0, 50).map((p, i) => <li key={i}>{p}</li>)}</ul>
+              {data.iris.problems.length > 50 && <div className="mt-1">…and {data.iris.problems.length - 50} more.</div>}
+            </div>
+          )}
+        </section>
+      )}
+
       {data.sections.map((sec, i) => (
         <section key={i} className="card overflow-x-auto">
           {sec.heading && <h2 className="border-b px-4 py-3 font-semibold">{sec.heading}</h2>}

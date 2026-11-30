@@ -112,6 +112,9 @@ export function buildPayload(companyId: number, invoiceId: number, doc: FbrDoc =
     if (!/^\d{4}\.\d{4}$/.test(String(item.hs_code ?? "").trim())) problems.push(`Line ${n}: item "${item.name}" needs an HS code like 0101.2100.`);
     if (!String(item.fbr_uom ?? "").trim()) problems.push(`Line ${n}: item "${item.name}" has no FBR unit of measure.`);
     if (!FBR_SALE_TYPES.includes(item.fbr_sale_type)) problems.push(`Line ${n}: sale type "${item.fbr_sale_type}" is not supported yet.`);
+    else if (/^goods at standard rate/i.test(item.fbr_sale_type) && num(l.tax_percent) === 0 && !item.fbr_rate_desc?.trim()) {
+      problems.push(`Line ${n}: item "${item.name}" is "standard rate" but the tax is 0%. Set its FBR sale type to "Exempt goods" or "Goods at zero-rate", or charge the tax.`);
+    }
     if (num(l.qty) <= 0) problems.push(`Line ${n}: quantity must be above zero.`);
     const calc = t.lines[i];
     items.push({

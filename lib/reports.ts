@@ -321,6 +321,107 @@ export function outletComparison(companyId: number, { from, to }: Range): Report
   };
 }
 
+/** Net credit movement (credit − debit) on an account in a period, from posted journals. */
+function accountMovement(companyId: number, code: string, from: string, to: string): number {
+  return r2(n(get<Row>(
+    `SELECT COALESCE(SUM(l.credit - l.debit),0) v FROM journal_entries_lines l
+       JOIN journal_entries j ON j.id=l.doc_id JOIN accounts a ON a.id=l.account_id
+      WHERE j.company_id=? AND j.status='Posted' AND a.code=? AND j.date BETWEEN ? AND ?`,
+    companyId, code, from, to)?.v));
+}
+
+/**
+ * Working papers for the monthly sales tax return: output tax (sales register), input tax
+ * (purchase register) and the net payable, cross-checked against the ledger.
+ */
+export function salesTaxReturn(companyId: number, { from, to }: Range): Report {
+  const live = `('Posted','Partially Paid','Paid','Credited')`;
+  const salesCols = `COALESCE(c.ntn,'') ntn, COALESCE(c.name,'—') party, COALESCE(c.registration_type,'') reg`;
+  const amounts = (sign: 1 | -1, t: string) =>
+    `${sign}*(${t}.subtotal-${t}.discount) value, ${sign}*${t}.tax_amount st, ${sign}*COALESCE(${t}.further_tax,0) further,
+     ${sign}*COALESCE(${t}.extra_tax,0) extra, ${sign}*COALESCE(${t}.fed_amount,0) fed, ${sign}*COALESCE(${t}.st_withheld,0) wh`;
+  const sales = [
+    ...all<Row>(`SELECT i.date, 'Invoice' type, i.number, COALESCE(i.fbr_invoice_no,'') fbr, ${salesCols}, ${amounts(1, "i")}
+                   FROM sales_invoices i LEFT JOIN customers c ON c.id=i.party_id
+                  WHERE i.company_id=? AND i.status IN ${live} AND i.date BETWEEN ? AND ?`, companyId, from, to),
+    ...all<Row>(`SELECT d.date, 'Debit note' type, d.number, COALESCE(d.fbr_invoice_no,'') fbr, ${salesCols}, ${amounts(1, "d")}
+                   FROM sales_debit_notes d LEFT JOIN customers c ON c.id=d.party_id
+                  WHERE d.company_id=? AND d.status='Posted' AND d.date BETWEEN ? AND ?`, companyId, from, to),
+    ...all<Row>(`SELECT n.date, 'Credit note' type, n.number, '' fbr, ${salesCols}, ${amounts(-1, "n")}
+                   FROM credit_notes n LEFT JOIN customers c ON c.id=n.party_id
+                  WHERE n.company_id=? AND n.status='Posted' AND n.date BETWEEN ? AND ?`, companyId, from, to),
+    // POS: one line per day (walk-in customers, unregistered).
+    ...all<Row>(`SELECT date, 'POS sales' type, COUNT(*) || ' receipt(s)' number, '' fbr, '' ntn, 'Walk-in customers' party, 'Unregistered' reg,
+                        SUM(subtotal-discount) value, SUM(tax_amount) st, 0 further, 0 extra, 0 fed, 0 wh
+                   FROM pos_sales WHERE company_id=? AND date BETWEEN ? AND ? GROUP BY date`, companyId, from, to),
+    ...all<Row>(`SELECT date, 'POS refunds' type, COUNT(*) || ' refund(s)' number, '' fbr, '' ntn, 'Walk-in customers' party, 'Unregistered' reg,
+                        -SUM(subtotal-discount) value, -SUM(tax_amount) st, 0 further, 0 extra, 0 fed, 0 wh
+                   FROM pos_returns WHERE company_id=? AND status='Posted' AND date BETWEEN ? AND ? GROUP BY date`, companyId, from, to),
+  ].map((r): Row => ({ ...r, value: r2(n(r.value)), st: r2(n(r.st)), further: r2(n(r.further)), extra: r2(n(r.extra)), fed: r2(n(r.fed)), wh: r2(n(r.wh)) }))
+    .sort((a, b) => String(a.date).localeCompare(String(b.date)) || String(a.number).localeCompare(String(b.number)));
+
+  const purchases = [
+    ...all<Row>(`SELECT b.date, 'Bill' type, b.number, COALESCE(b.vendor_ref,'') ref, COALESCE(v.ntn,'') ntn, COALESCE(v.name,'—') party,
+                        b.subtotal-b.discount value, b.tax_amount st
+                   FROM purchase_bills b LEFT JOIN vendors v ON v.id=b.party_id
+                  WHERE b.company_id=? AND b.status IN ${live} AND b.date BETWEEN ? AND ?`, companyId, from, to),
+    ...all<Row>(`SELECT r.date, 'Purchase return' type, r.number, '' ref, COALESCE(v.ntn,'') ntn, COALESCE(v.name,'—') party,
+                        -(r.subtotal-r.discount) value, -r.tax_amount st
+                   FROM purchase_returns r LEFT JOIN vendors v ON v.id=r.party_id
+                  WHERE r.company_id=? AND r.status='Posted' AND r.date BETWEEN ? AND ?`, companyId, from, to),
+  ].map((r): Row => ({ ...r, value: r2(n(r.value)), st: r2(n(r.st)) }))
+    .sort((a, b) => String(a.date).localeCompare(String(b.date)) || String(a.number).localeCompare(String(b.number)));
+
+  const sum = (rows: Row[], k: string) => r2(rows.reduce((s, r) => s + n(r[k]), 0));
+  const out = { value: sum(sales, "value"), st: sum(sales, "st"), further: sum(sales, "further"), extra: sum(sales, "extra"), fed: sum(sales, "fed"), wh: sum(sales, "wh") };
+  const inp = { value: sum(purchases, "value"), st: sum(purchases, "st") };
+  const net = r2(out.st + out.further + out.extra - out.wh - inp.st);
+
+  // The same documents post to these accounts, so the movements should agree (manual journals aside).
+  const ledgerTax = accountMovement(companyId, "2100", from, to);
+  const ledgerFed = accountMovement(companyId, "2110", from, to);
+  const taxOk = Math.abs(ledgerTax - net) < 0.01;
+  const fedOk = Math.abs(ledgerFed - out.fed) < 0.01;
+
+  const summary = [
+    { line: "Output sales tax on sales", amount: out.st },
+    { line: "Further tax (supplies to unregistered buyers)", amount: out.further },
+    { line: "Extra tax", amount: out.extra },
+    { line: "Less: sales tax withheld at source by customers", amount: -out.wh },
+    { line: "Less: input tax on purchases", amount: -inp.st },
+    { line: net >= 0 ? "Net sales tax payable" : "Excess input tax (carry forward)", amount: net },
+    { line: "FED payable", amount: out.fed },
+    { line: `Ledger check: Sales Tax (Payable) moved ${r2(ledgerTax).toFixed(2)} — ${taxOk ? "matches" : `DIFFERS by ${r2(ledgerTax - net).toFixed(2)}`}`, amount: ledgerTax },
+    { line: `Ledger check: FED Payable moved ${r2(ledgerFed).toFixed(2)} — ${fedOk ? "matches" : `DIFFERS by ${r2(ledgerFed - out.fed).toFixed(2)}`}`, amount: ledgerFed },
+  ];
+
+  return {
+    title: `Sales Tax Return ${from} to ${to}`,
+    summary: [
+      { label: "Output tax (incl. further & extra)", value: r2(out.st + out.further + out.extra), kind: "money" },
+      { label: "Input tax", value: inp.st, kind: "money" },
+      { label: net >= 0 ? "Net sales tax payable" : "Carry forward", value: net, kind: "money", tone: taxOk && fedOk ? "good" : "bad" },
+    ],
+    note: `Working papers to help file the return on IRIS; check them before filing. Input tax is listed as recorded: it does not check whether each claim is admissible (e.g. supplier active, within the claim period). ${taxOk && fedOk ? "Totals agree with the ledger." : "The ledger differs from these documents: look for manual journal entries on accounts 2100/2110, or documents cancelled in a different period."}`,
+    sections: [
+      { heading: "Summary", columns: [T("line", "Item"), M("amount", "Amount")], rows: summary },
+      {
+        heading: "Sales (output tax)",
+        columns: [T("date", "Date"), T("type", "Type"), T("number", "Document"), T("fbr", "FBR number"), T("ntn", "Buyer NTN/CNIC"), T("party", "Buyer"), T("reg", "Registration"),
+          M("value", "Value excl. tax"), M("st", "Sales tax"), M("further", "Further tax"), M("extra", "Extra tax"), M("fed", "FED"), M("wh", "ST withheld")],
+        rows: sales,
+        footer: sales.length ? { date: "Total", value: out.value, st: out.st, further: out.further, extra: out.extra, fed: out.fed, wh: out.wh } : undefined,
+      },
+      {
+        heading: "Purchases (input tax)",
+        columns: [T("date", "Date"), T("type", "Type"), T("number", "Document"), T("ref", "Vendor invoice no."), T("ntn", "Vendor NTN"), T("party", "Vendor"), M("value", "Value excl. tax"), M("st", "Sales tax")],
+        rows: purchases,
+        footer: purchases.length ? { date: "Total", value: inp.value, st: inp.st } : undefined,
+      },
+    ],
+  };
+}
+
 export function buildReport(key: string, companyId: number, range: Range): Report | null {
   switch (key) {
     case "profit-loss": return profitLoss(companyId, range);
@@ -335,6 +436,7 @@ export function buildReport(key: string, companyId: number, range: Range): Repor
     case "receivables": return receivables(companyId, range);
     case "payables": return payables(companyId, range);
     case "outlets": return outletComparison(companyId, range);
+    case "sales-tax": return salesTaxReturn(companyId, range);
     default: return null;
   }
 }

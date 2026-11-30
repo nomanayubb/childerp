@@ -35,7 +35,15 @@ default chart of accounts and a "Main Warehouse" are created for you.
 
 Reports (Profit & Loss, Balance Sheet, Trial Balance, General Ledger, Cash Flow,
 Budget vs Actual, Inventory, Sales, Purchases, Receivables/Payables Aging,
-Outlet Comparison) are all computed from posted ledger and stock data.
+Outlet Comparison, Sales Tax Return) are all computed from posted ledger and stock data.
+
+**Sales Tax Return** (Reports, or Financial Management → Sales tax return; opens on the current
+month): a summary (output sales tax + further + extra tax − tax withheld by customers − input tax =
+net payable or carry forward, plus FED payable), a sales register (invoices, debit notes, credit
+notes, POS by day, with buyer NTN, registration, FBR number and every tax) and a purchase register
+(bills and purchase returns with vendor NTN). It checks itself against the Sales Tax (2100) and
+FED (2110) ledger accounts. These are working papers to help you file on IRIS; input tax is listed
+as recorded and admissibility is not checked.
 
 ## Returns, credit notes and corrections
 

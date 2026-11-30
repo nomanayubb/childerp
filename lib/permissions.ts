@@ -19,7 +19,7 @@ export const REPORT_MODULE: Record<string, string> = {
   "profit-loss": "accounting", "balance-sheet": "accounting", "trial-balance": "accounting",
   "general-ledger": "accounting", "cash-flow": "accounting", "budget-vs-actual": "accounting",
   inventory: "inventory", sales: "sales", receivables: "sales",
-  purchases: "procurement", payables: "procurement", outlets: "pos",
+  purchases: "procurement", payables: "procurement", outlets: "pos", "sales-tax": "accounting",
 };
 
 const rank = (l: Level) => LEVELS.indexOf(l);

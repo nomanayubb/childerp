@@ -16,6 +16,7 @@ export const REPORTS: ReportDef[] = [
   { key: "receivables", label: "Receivables Aging", desc: "Overdue customer invoices for payment recovery", range: "asof" },
   { key: "payables", label: "Payables Aging", desc: "Outstanding vendor bills by age", range: "asof" },
   { key: "outlets", label: "Outlet Comparison", desc: "POS sales compared across outlets", range: "period" },
+  { key: "sales-tax", label: "Sales Tax Return", desc: "Output and input tax for a tax month, with sales and purchase registers, to help file the return", range: "period" },
 ];
 
 const EXTRA: Record<string, { href: string; label: string }[]> = {
@@ -24,6 +25,7 @@ const EXTRA: Record<string, { href: string; label: string }[]> = {
   accounting: [
     { href: "/reports/cash-flow", label: "Cash flow" },
     { href: "/reports/budget-vs-actual", label: "Budget vs actual" },
+    { href: "/reports/sales-tax", label: "Sales tax return" },
   ],
   pos: [{ href: "/pos", label: "▶ POS terminal" }, { href: "/reports/outlets", label: "Comparative reports" }],
 };

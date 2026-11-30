@@ -3,7 +3,7 @@ import { notFound } from "next/navigation";
 import { requireSession, guardPage, assertReport } from "@/lib/auth";
 import { REPORTS } from "@/lib/nav";
 import { buildReport } from "@/lib/reports";
-import { plain, today } from "@/lib/format";
+import { plain, today, monthStart } from "@/lib/format";
 import PrintButton from "@/components/PrintButton";
 import { first } from "@/components/Flash";
 
@@ -20,7 +20,8 @@ export default async function ReportPage({ params, searchParams }: { params: Pro
 
   const fromQ = first(sp.from);
   const toQ = first(sp.to);
-  const from = isDate(fromQ) ? fromQ! : `${today().slice(0, 4)}-01-01`;
+  // The sales tax return is filed monthly, so it opens on the current month.
+  const from = isDate(fromQ) ? fromQ! : report === "sales-tax" ? monthStart() : `${today().slice(0, 4)}-01-01`;
   const to = isDate(toQ) ? toQ! : today();
   const data = buildReport(report, s.companyId, { from, to })!;
 

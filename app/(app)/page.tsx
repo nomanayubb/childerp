@@ -62,7 +62,7 @@ export default async function Dashboard({ searchParams }: { searchParams: Promis
     { label: "Stock value", value: `${s.currency} ${plain(stockValue)}`, href: "/reports/inventory", show: canReport(s, "inventory") },
     { label: "Open leads", value: String(openLeads), href: "/e/leads", show: seeEntity("leads") },
     { label: "Active employees", value: String(employees), href: "/e/employees", show: seeEntity("employees") },
-    { label: "POs awaiting approval", value: String(pendingPO), href: "/e/purchase_orders", show: seeEntity("purchase_orders") },
+    { label: "Purchase orders to approve", value: String(pendingPO), href: "/e/purchase_orders", show: seeEntity("purchase_orders") },
     { label: "Active projects", value: String(activeProjects), href: "/e/projects", show: seeEntity("projects") },
   ].filter((k) => k.show);
   const showSales = canReport(s, "sales");

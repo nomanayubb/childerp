@@ -2,15 +2,17 @@ import { DatabaseSync } from "node:sqlite";
 import fs from "node:fs";
 import path from "node:path";
 import { ENTITIES, FBR_SALE_TYPES, tableOf, type Field } from "./schema";
+import { dataDir } from "./paths";
+import { localDate } from "./format";
 
-// Database lives inside the project folder: <project>/data/erp.db
-const DATA_DIR = path.join(process.cwd(), "data");
+// Database lives in <project>/data/erp.db, or in ERP_DATA_DIR when that is set (see lib/paths.ts).
+const DATA_DIR = dataDir();
 // ERP_DB_FILE lets test runs use a separate file (a plain file name, kept inside data/).
 const DB_FILE = path.join(DATA_DIR, path.basename(process.env.ERP_DB_FILE || "erp.db"));
 
 type Row = Record<string, any>;
 
-const g = globalThis as unknown as { __erpDb?: DatabaseSync; __txDepth?: number };
+const g = globalThis as unknown as { __erpDb?: DatabaseSync; __txDepth?: number; __bkCheck?: number };
 
 const sqlType = (f: Field) =>
   f.type === "number" || f.type === "money" ? "REAL" : f.type === "ref" || f.type === "bool" ? "INTEGER" : "TEXT";
@@ -163,6 +165,35 @@ function syncSchema(db: DatabaseSync) {
   for (const [from, to] of oldReasons) db.prepare(`UPDATE sales_debit_notes SET reason=? WHERE reason=?`).run(to, from);
 }
 
+/**
+ * Automatic daily backup for hosts that cannot run a separate backup job (shared hosting).
+ * Switched on with AUTO_BACKUP=1. At most one check every 30 minutes; makes one consistent copy
+ * (VACUUM INTO) per day in <data>/backups and keeps the newest KEEP_BACKUPS (default 14).
+ * Never throws: a failed backup must not break the app.
+ */
+function autoBackup(conn: DatabaseSync) {
+  if (process.env.AUTO_BACKUP !== "1" || (g.__txDepth ?? 0) > 0) return;
+  const now = Date.now();
+  if (now - (g.__bkCheck ?? 0) < 30 * 60_000) return;
+  g.__bkCheck = now;
+  try {
+    const dir = path.join(DATA_DIR, "backups");
+    fs.mkdirSync(dir, { recursive: true });
+    const today = localDate(new Date());
+    const files = fs.readdirSync(dir).filter((f) => /^erp-.*\.db$/.test(f)).sort();
+    if (files.some((f) => f.startsWith(`erp-${today}_`))) return;
+    const d = new Date();
+    const p = (n: number) => String(n).padStart(2, "0");
+    const target = path.join(dir, `erp-${today}_${p(d.getHours())}${p(d.getMinutes())}.db`);
+    conn.exec(`VACUUM INTO '${target.replace(/'/g, "''")}'`);
+    const keep = Math.max(1, Number(process.env.KEEP_BACKUPS) || 14);
+    const all = [...files, path.basename(target)].sort();
+    for (const old of all.slice(0, Math.max(0, all.length - keep))) fs.unlinkSync(path.join(dir, old));
+  } catch (e) {
+    console.error("[auto-backup] failed:", e instanceof Error ? e.message : e);
+  }
+}
+
 export function db(): DatabaseSync {
   if (!g.__erpDb) {
     fs.mkdirSync(DATA_DIR, { recursive: true });
@@ -171,6 +202,7 @@ export function db(): DatabaseSync {
     syncSchema(conn);
     g.__erpDb = conn;
   }
+  autoBackup(g.__erpDb);
   return g.__erpDb;
 }
 

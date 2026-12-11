@@ -6,9 +6,9 @@ import { DatabaseSync } from "node:sqlite";
 import fs from "node:fs";
 import path from "node:path";
 
-const root = process.cwd();
-const dbFile = path.join(root, "data", path.basename(process.env.ERP_DB_FILE || "erp.db"));
-const dir = process.env.BACKUP_DIR || path.join(root, "data", "backups");
+const dataDir = process.env.ERP_DATA_DIR?.trim() ? path.resolve(process.env.ERP_DATA_DIR) : path.join(process.cwd(), "data");
+const dbFile = path.join(dataDir, path.basename(process.env.ERP_DB_FILE || "erp.db"));
+const dir = process.env.BACKUP_DIR || path.join(dataDir, "backups");
 const keep = Math.max(1, Number(process.env.KEEP_BACKUPS) || 14);
 
 function stamp() {

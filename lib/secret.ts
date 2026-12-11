@@ -1,13 +1,14 @@
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
+import { dataDir } from "./paths";
 
 // Encrypts secrets (the FBR token) before they are written to the database.
 // Key: FBR_ENC_KEY env var (64 hex chars) if set, otherwise a random key
 // created once in data/.secret-key. Anyone who can read BOTH the database and
 // that key file can decrypt, so keep backups of the two apart in production.
 
-const KEY_FILE = path.join(process.cwd(), "data", ".secret-key");
+const KEY_FILE = path.join(dataDir(), ".secret-key");
 
 function key(): Buffer {
   const fromEnv = process.env.FBR_ENC_KEY;
